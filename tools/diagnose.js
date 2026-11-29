@@ -1,5 +1,5 @@
 /*
- * Smart Auto-Hide – diagnostics for bug reports.
+ * Better Auto-Hide – diagnostics for bug reports.
  *
  * 1. Open vivaldi://inspect/#apps and click "inspect" below the entry with window.html.
  * 2. In the DevTools "Console" tab paste this whole file and press Enter
@@ -74,7 +74,7 @@
     viewport: [innerWidth, innerHeight, devicePixelRatio],
     screen: [screen.availLeft, screen.availTop, screen.availWidth, screen.availHeight],
     browserClasses: desc(d.querySelector('#browser')),
-    smartAutoHide: window.SmartAutoHide ? { version: window.SmartAutoHide.version, status: window.SmartAutoHide.status(), settings: window.SmartAutoHide.settings } : 'not loaded',
+    betterAutoHide: window.BetterAutoHide ? { version: window.BetterAutoHide.version, status: window.BetterAutoHide.status(), settings: window.BetterAutoHide.settings } : 'not loaded',
     landmarks,
     settingsHeadings,
     listeners,

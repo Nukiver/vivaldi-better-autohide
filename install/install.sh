@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smart Auto-Hide for Vivaldi – installer for Linux and macOS
+# Better Auto-Hide for Vivaldi – installer for Linux and macOS
 #
 #   bash install.sh                        install / update
 #   bash install.sh --no-settings-page     don't add the section to Vivaldi's settings page
@@ -146,14 +146,14 @@ register_autopatch() {
   fi
   need_root
   if command -v dpkg >/dev/null 2>&1 && [ -d /etc/apt/apt.conf.d ]; then
-    printf '// Smart Auto-Hide for Vivaldi: re-apply after package updates (created by install.sh)\n' > "$APT_HOOK"
+    printf '// Better Auto-Hide for Vivaldi: re-apply after package updates (created by install.sh)\n' > "$APT_HOOK"
     printf 'DPkg::Post-Invoke { "if [ -f %s ]; then %s || true; fi"; };\n' "$(printf '%q' "$SELF")" "$cmd" >> "$APT_HOOK"
     say "Auto-patch registered (apt): $APT_HOOK"
   elif command -v pacman >/dev/null 2>&1; then
     case "$SELF" in *' '*) warn "Note: pacman hooks don't like spaces in paths – move this folder if the hook fails." ;; esac
     mkdir -p "$(dirname "$PACMAN_HOOK")"
     cat > "$PACMAN_HOOK" <<EOF
-# Smart Auto-Hide for Vivaldi: re-apply after package updates (created by install.sh)
+# Better Auto-Hide for Vivaldi: re-apply after package updates (created by install.sh)
 [Trigger]
 Operation = Install
 Operation = Upgrade
@@ -161,7 +161,7 @@ Type = Package
 Target = vivaldi*
 
 [Action]
-Description = Re-applying Smart Auto-Hide for Vivaldi...
+Description = Re-applying Better Auto-Hide for Vivaldi...
 When = PostTransaction
 Exec = $cmd
 EOF
@@ -232,7 +232,7 @@ for wh in ${targets[@]+"${targets[@]}"}; do
       warn "  $wh: could not copy the mod files (permission?)"
       rm -f "$tmp"; failed=1; continue
     fi
-    printf '/* Written by install.sh - installer options for Smart Auto-Hide. */\nwindow.SmartAutoHideConfig = { settingsPage: %s };\n' "$settings_page" > "$dir/$CFG"
+    printf '/* Written by install.sh - installer options for Better Auto-Hide. */\nwindow.SmartAutoHideConfig = { settingsPage: %s };\n' "$settings_page" > "$dir/$CFG"
     # Our lines always go on lines of their own, so removing them later never touches Vivaldi's markup.
     if awk -v css="$CSS_LINE" -v cfg="$CFG_LINE" -v js="$JS_LINE" '
         function inject(tag, add,   p, pre) {
@@ -266,9 +266,9 @@ if [ $quiet -eq 0 ] && [ ${#targets[@]} -gt 0 ]; then
     say ""
     say 'Then: Vivaldi Settings > Appearance > turn OFF "UI Auto-hide".'
     if [ "$settings_page" = false ]; then
-      say "Smart Auto-Hide settings: right-click any screen edge."
+      say "Better Auto-Hide settings: right-click any screen edge."
     else
-      say "The Smart Auto-Hide settings appear right below it (or right-click any screen edge)."
+      say "The Better Auto-Hide settings appear right below it (or right-click any screen edge)."
     fi
     if [ "$OS" = Darwin ]; then
       say "macOS: if Vivaldi's built-in updater complains, run --uninstall, update, then install again."

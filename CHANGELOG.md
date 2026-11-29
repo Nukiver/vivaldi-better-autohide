@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.6 – unreleased
+
+- Renamed to **Better Auto-Hide for Vivaldi** (repository `vivaldi-better-autohide`).
+  Your settings, the auto-patch registration and the file names stay the same, so updating
+  is as usual. The console API is now `BetterAutoHide`, with `SmartAutoHide` kept as an
+  alias. Exports are named `better-autohide-settings.json`, and older exports still import.
+- macOS: the window buttons were too high next to the floating top bar. Vivaldi places them
+  only at a few fixed positions, and the mod restored the one for Vivaldi's normal layout.
+  *Automatic* now uses the position Vivaldi itself uses for its own UI Auto-hide, whose
+  floating bar ours is modelled on. It learns that position whenever Vivaldi's auto-hide is
+  on, and uses `autohideHeavyPadding` until then. New picker *Window buttons position*:
+  each change previews the top bar for a few seconds. Buttons Vivaldi hides itself (e.g. in
+  full screen) stay hidden.
+- `BetterAutoHide.report()` now includes the window-button state (`macButtons`).
+- Docs: Vivaldi Sync is confirmed working between devices.
+
 ## 0.8.5 – unreleased
 
 - Fix: on an open top bar, the thin gap between address bar and bookmarks bar (and the

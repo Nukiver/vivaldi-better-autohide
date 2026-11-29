@@ -1,5 +1,5 @@
 /**
- * Behaviour tests for Smart Auto-Hide against test/mock-vivaldi.html.
+ * Behaviour tests for Better Auto-Hide against test/mock-vivaldi.html.
  *
  *   npm install          (installs Playwright)
  *   npx playwright install chromium   (once, or set CHROME_PATH to an installed Chrome)
@@ -366,7 +366,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.5' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.6' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 
@@ -1002,24 +1002,61 @@ async function freshPage() {
     assert(calls === '', 'called on Windows: ' + calls);
     assert(!(await page.evaluate(() => { window.SmartAutoHide.openSettings(); const v = !document.querySelector('.sah-dialog .sah-mac-only').hidden; document.querySelector('.sah-dialog .sah-close').click(); return v; })), 'mac option shown on Windows');
   });
-  await test('macOS: window buttons hide with the top bar and come back in Vivaldi’s own position', async () => {
+  await test('macOS: window buttons hide with the top bar and line up like Vivaldi’s own auto-hide', async () => {
     await page.evaluate(() => { document.getElementById('browser').classList.replace('win', 'mac'); window.SmartAutoHide.rescan(); });
     await sleep(100);
     assert((await lastButtons()) === '1:hidden', 'not hidden: ' + await lastButtons());
-    await page.evaluate(() => vivaldi.windowPrivate.setControlButtonsPosition(1, 'heavyPadding'));   // Vivaldi re-lays out
+    await page.evaluate(() => vivaldi.windowPrivate.setControlButtonsPosition(1, 'heavyPadding'));   // Vivaldi re-lays out (normal layout)
     assert((await lastButtons()) === '1:hidden', 'Vivaldi’s own call showed them again');
     await page.mouse.move(800, 1);
     await sleep(400);
-    assert((await attr('data-sah-top')) === 'open' && (await lastButtons()) === '1:heavyPadding', 'not back with the top bar: ' + await lastButtons());
+    // Automatic: the floating top bar gets the preset of Vivaldi's own auto-hide, not the normal-layout one.
+    assert((await attr('data-sah-top')) === 'open' && (await lastButtons()) === '1:autohideHeavyPadding', 'not back with the top bar: ' + await lastButtons());
     await page.mouse.move(800, 600);
     await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-top'), null, { timeout: 3000 });
     assert((await lastButtons()) === '1:hidden', 'not hidden again');
     await page.evaluate(() => window.SmartAutoHide.set({ hideMacButtons: false }));
-    assert((await lastButtons()) === '1:heavyPadding', 'option off: not restored');
+    assert((await lastButtons()) === '1:autohideHeavyPadding', 'option off: not shown');
     await page.evaluate(() => window.SmartAutoHide.set({ hideMacButtons: true }));
     assert((await lastButtons()) === '1:hidden', 'option on again: not hidden');
+    // Own position: changing it previews the top bar with the buttons there.
+    await page.evaluate(() => {
+      window.SmartAutoHide.openSettings();
+      const sel = document.querySelector('.sah-dialog .sah-macpos');
+      sel.value = 'mediumPadding';
+      sel.dispatchEvent(new Event('change'));
+      document.querySelector('.sah-dialog .sah-close').click();
+    });
+    await sleep(100);
+    assert((await attr('data-sah-top')) === 'open', 'no preview of the top bar');
+    assert((await lastButtons()) === '1:mediumPadding', 'chosen position not applied: ' + await lastButtons());
+    await page.evaluate(() => vivaldi.windowPrivate.setControlButtonsPosition(1, 'lightPadding'));
+    assert((await lastButtons()) === '1:mediumPadding', 'Vivaldi’s call overrode the chosen position');
+    await page.evaluate(() => vivaldi.windowPrivate.setControlButtonsPosition(1, 'hidden'));         // Vivaldi hides them itself
+    assert((await lastButtons()) === '1:hidden', 'Vivaldi’s own hiding was overridden');
+    await page.evaluate(() => window.SmartAutoHide.set({ hideMacButtons: false }));             // a state change of ours …
+    assert((await lastButtons()) === '1:hidden', '… brought back buttons Vivaldi had hidden: ' + await lastButtons());
+    await page.evaluate(() => window.SmartAutoHide.set({ hideMacButtons: true }));
+    await page.evaluate(() => vivaldi.windowPrivate.setControlButtonsPosition(1, 'heavyPadding'));
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-top'), null, { timeout: 8000 });
+    assert((await lastButtons()) === '1:hidden', 'not hidden after the preview');
+    await page.evaluate(() => window.SmartAutoHide.set({ macButtonsPosition: 'auto' }));
+    // Learning: what Vivaldi uses while ITS auto-hide is on becomes "automatic".
+    await page.evaluate(() => { const b = document.getElementById('browser'); b.classList.remove('auto-hide-off'); b.classList.add('auto-hide-on'); });
+    await sleep(100);
+    await page.evaluate(() => vivaldi.windowPrivate.setControlButtonsPosition(1, 'lightPadding'));
+    assert((await lastButtons()) === '1:lightPadding', 'mod paused: Vivaldi must have its way');
+    await page.evaluate(() => { const b = document.getElementById('browser'); b.classList.remove('auto-hide-on'); b.classList.add('auto-hide-off'); });
+    await page.evaluate(() => vivaldi.windowPrivate.setControlButtonsPosition(1, 'heavyPadding'));
+    await sleep(300);
+    await page.mouse.move(800, 300); await page.mouse.move(800, 1);
+    await sleep(400);
+    assert((await attr('data-sah-top')) === 'open' && (await lastButtons()) === '1:lightPadding', 'learned preset not used: ' + await lastButtons());
+    await page.mouse.move(800, 600);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-top'), null, { timeout: 3000 });
+    await page.evaluate(() => localStorage.removeItem('smartAutoHide.macButtonsAutoHide.v1'));
     await page.evaluate(() => window.SmartAutoHide.set({ zones: { top: { enabled: false } } }));
-    assert((await lastButtons()) === '1:heavyPadding', 'top edge not auto-hidden: buttons must be visible');
+    assert((await lastButtons()) === '1:heavyPadding', 'top edge not auto-hidden: Vivaldi’s normal position');
     await page.evaluate(() => window.SmartAutoHide.set({ zones: { top: { enabled: true } } }));
     await page.evaluate(() => { document.getElementById('browser').classList.replace('mac', 'win'); window.SmartAutoHide.rescan(); });
     await sleep(100);
@@ -1040,14 +1077,29 @@ async function freshPage() {
       return { app: data.app, hasLocal: 'syncWithVivaldi' in JSON.parse(json).settings || 'debug' in JSON.parse(json).settings,
         imported: now.zones.left.openDelay, debug: now.debug, refused };
     });
-    assert(r.app === 'smart-autohide' && !r.hasLocal && r.imported === 999 && r.debug === false && r.refused, JSON.stringify(r));
+    assert(r.app === 'better-autohide' && !r.hasLocal && r.imported === 999 && r.debug === false && r.refused, JSON.stringify(r));
     await page.evaluate(() => window.SmartAutoHide.set({ zones: { left: { openDelay: 400 } } }));
+  });
+  await test('renamed to Better Auto-Hide: new console name, old name and old export files still work', async () => {
+    const r = await page.evaluate(() => {
+      const same = window.BetterAutoHide === window.SmartAutoHide && typeof window.BetterAutoHide.report === 'function';
+      const old = JSON.parse(window.BetterAutoHide.exportSettings());
+      old.app = 'smart-autohide';                                   // a file exported before the rename
+      old.settings.zones.left.closeDelay = 777;
+      window.BetterAutoHide.importSettings(JSON.stringify(old));
+      window.BetterAutoHide.openSettings();
+      const title = document.querySelector('.sah-dialog .sah-title').textContent;
+      document.querySelector('.sah-dialog .sah-close').click();
+      return { same, imported: window.BetterAutoHide.settings.zones.left.closeDelay, title };
+    });
+    assert(r.same && r.imported === 777 && r.title.startsWith('Better Auto-Hide'), JSON.stringify(r));
+    await page.evaluate(() => window.BetterAutoHide.set({ zones: { left: { closeDelay: 350 } } }));
   });
   await test('export / import buttons in the settings (download + file picker)', async () => {
     await page.evaluate(() => window.SmartAutoHide.openSettings());
     const [download] = await Promise.all([page.waitForEvent('download'), page.click('.sah-dialog >> text=Export to file')]);
     const text = require('fs').readFileSync(await download.path(), 'utf8');
-    assert(download.suggestedFilename() === 'smart-autohide-settings.json' && JSON.parse(text).app === 'smart-autohide', 'bad export');
+    assert(download.suggestedFilename() === 'better-autohide-settings.json' && JSON.parse(text).app === 'better-autohide', 'bad export');
     const data = JSON.parse(text); data.settings.zones.right.closeDelay = 1234;
     await page.setInputFiles('.sah-dialog .sah-import-file', { name: 's.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
     await page.waitForFunction(() => window.SmartAutoHide.settings.zones.right.closeDelay === 1234, null, { timeout: 2000 });

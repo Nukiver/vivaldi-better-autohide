@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Installs, updates or removes "Smart Auto-Hide for Vivaldi" (Windows).
+    Installs, updates or removes "Better Auto-Hide for Vivaldi" (Windows).
 
 .DESCRIPTION
     Vivaldi loads its user interface from a file called window.html inside the
@@ -24,7 +24,7 @@
     standalone/portable installs or unusual locations.
 
 .PARAMETER NoSettingsPage
-    Do not add the Smart Auto-Hide section to Vivaldi's own settings page
+    Do not add the Better Auto-Hide section to Vivaldi's own settings page
     (Settings > Appearance). The settings stay reachable by right-clicking any
     screen edge. Remembered by -RegisterAutoPatch.
 
@@ -158,7 +158,7 @@ function Install-Into([string]$WindowHtml) {
     }
     $settingsPage = 'true'
     if ($NoSettingsPage) { $settingsPage = 'false' }
-    $cfg = "/* Written by install.ps1 - installer options for Smart Auto-Hide. */`nwindow.SmartAutoHideConfig = { settingsPage: $settingsPage };`n"
+    $cfg = "/* Written by install.ps1 - installer options for Better Auto-Hide. */`nwindow.SmartAutoHideConfig = { settingsPage: $settingsPage };`n"
     [System.IO.File]::WriteAllText((Join-Path $dir $CfgFile), $cfg, $Utf8NoBom)
 
     $html = [System.IO.File]::ReadAllText($WindowHtml)
@@ -210,7 +210,7 @@ function Register-AutoPatchTask {
 
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($atLogon, $every2h) `
         -Settings $settings -Principal $principal -Force `
-        -Description 'Re-applies Smart Auto-Hide after Vivaldi updates. Created by install.ps1 - remove with install.ps1 -UnregisterAutoPatch.' | Out-Null
+        -Description 'Re-applies Better Auto-Hide after Vivaldi updates. Created by install.ps1 - remove with install.ps1 -UnregisterAutoPatch.' | Out-Null
     Say "Scheduled task '$TaskName' registered (at logon + every 2 hours)." 'Green'
     Say "Keep this folder where it is - the task runs: $PSCommandPath"
 }
@@ -227,7 +227,7 @@ function Unregister-AutoPatchTask {
 # --- Main -------------------------------------------------------------------
 
 Say ''
-Say 'Smart Auto-Hide for Vivaldi' 'Cyan'
+Say 'Better Auto-Hide for Vivaldi' 'Cyan'
 Say '---------------------------' 'Cyan'
 
 if (-not $Uninstall) {
@@ -283,9 +283,9 @@ if (-not $Uninstall -and $count -gt 0) {
     Say ''
     Say 'Done. Then: Vivaldi Settings > Appearance > turn OFF "UI Auto-hide".' 'Gray'
     if ($NoSettingsPage) {
-        Say 'Smart Auto-Hide settings: right-click any screen edge.' 'Gray'
+        Say 'Better Auto-Hide settings: right-click any screen edge.' 'Gray'
     } else {
-        Say 'Smart Auto-Hide settings appear right below it (or right-click a screen edge).' 'Gray'
+        Say 'Better Auto-Hide settings appear right below it (or right-click a screen edge).' 'Gray'
     }
 }
 if ($failed -gt 0) { exit 1 }

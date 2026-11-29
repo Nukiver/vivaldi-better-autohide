@@ -1,4 +1,4 @@
-# Smart Auto-Hide – details
+# Better Auto-Hide – details
 
 Everything that didn't fit on the [main page](../README.md): all installer options, recommended values, FAQ, how the mod works, troubleshooting and the full list of known limitations.
 
@@ -80,7 +80,7 @@ use a smaller blur or 100 % opacity.
 ## How it works
 
 Vivaldi's UI is a web page (`window.html`) rendered with React, and mods can add
-a script to it. Smart Auto-Hide:
+a script to it. Better Auto-Hide:
 
 1. **Finds the toolbars and the edge they sit on**, using their position rather
    than class names, so any layout works.
@@ -116,11 +116,11 @@ tools/diagnose.js        diagnostics snippet for bug reports
   decision to the UI console: `vivaldi://inspect/#apps` → *inspect* below
   `window.html`.
 - **A toolbar is missing at its edge:** click **Re-detect toolbars** in the
-  settings. `SmartAutoHide.status().candidates` shows what the mod saw.
-- **A bar got stuck:** right afterwards, run `copy(SmartAutoHide.report())` in
+  settings. `BetterAutoHide.status().candidates` shows what the mod saw.
+- **A bar got stuck:** right afterwards, run `copy(BetterAutoHide.report())` in
   the UI console. It copies the last ~200 decisions (and why a bar stayed open)
   to the clipboard. Please attach it to an issue.
-- **Console API:** `SmartAutoHide.status()`, `.report()`, `.set({...})`,
+- **Console API:** `BetterAutoHide.status()`, `.report()`, `.set({...})`,
   `.openSettings()`, `.rescan()`, `.reset()`.
 - **Layout questions:** run [`tools/diagnose.js`](../tools/diagnose.js) in the UI
   console and attach the output.
@@ -136,14 +136,13 @@ tools/diagnose.js        diagnostics snippet for bug reports
   translucent. While such a panel is open, its edge is shown solid in exactly
   the panel's colour.
 - If a toolbar colour doesn't match your theme, please attach
-  `copy(SmartAutoHide.report())` to an issue. Its `colors` section shows where
+  `copy(BetterAutoHide.report())` to an issue. Its `colors` section shows where
   each colour came from.
 - Hiding the macOS window buttons uses an undocumented Vivaldi function
   (`vivaldi.windowPrivate.setControlButtonsPosition`). If a Vivaldi update
-  changes it, the buttons simply stay visible. Turn the option off if they end up
-  misplaced.
-- Settings sync relies on Vivaldi syncing the extension data of its own UI.
-  Untested across real devices so far; please report whether it works for you.
+  changes it, the buttons simply stay visible. Vivaldi only offers a few fixed
+  positions for them; if they don't line up with the floating top bar, pick another
+  one under *Window buttons position* (each change previews the top bar).
 - The trigger strip covers the outermost few px of the page (e.g. the outer
   edge of a scrollbar at the right screen edge). With **Click-through** on for
   that edge, the first click or wheel step there unlocks it and everything after

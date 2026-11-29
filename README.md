@@ -1,4 +1,4 @@
-# Smart Auto-Hide for Vivaldi
+# Better Auto-Hide for Vivaldi
 
 **Auto-hide for Vivaldi's toolbars that doesn't get in your way:** bars open only
 when you mean it, close reliably and never get stuck.
@@ -27,7 +27,7 @@ when you mean it, close reliably and never get stuck.
 
 Vivaldi's built-in **UI Auto-hide** opens bars the instant the mouse brushes an
 edge, which is annoying with several monitors, and they sometimes stay stuck open.
-Smart Auto-Hide replaces it:
+Better Auto-Hide replaces it:
 
 - **Delays per edge:** just passing by opens nothing. Show/hide delay and trigger
   zone width are adjustable for top, left, right and bottom.
@@ -55,7 +55,7 @@ Flatpak and Snap aren't supported.
    ¹ First allow your terminal under *System Settings → Privacy & Security → App Management*.
 3. Quit Vivaldi completely and start it again.
 4. *Settings → Appearance → UI Auto-hide*: **turn Vivaldi's own auto-hide off**.
-   The Smart Auto-Hide settings are right below it, or right-click any screen edge.
+   The Better Auto-Hide settings are right below it, or right-click any screen edge.
 
 **Uninstall:** `install\uninstall.cmd` (Windows) or `bash install/install.sh --uninstall`.
 More options are in the [details](docs/DETAILS.md#all-installer-options).
@@ -66,7 +66,7 @@ More options are in the [details](docs/DETAILS.md#all-installer-options).
 - **Edge hard to hit** → widen its trigger zone. If it then covers the scrollbar,
   tick **Click-through** for that edge.
 - **Bug?** Turn on *Debug mode*, then open an issue with the output of
-  `copy(SmartAutoHide.report())` from the UI console (`vivaldi://inspect/#apps`
+  `copy(BetterAutoHide.report())` from the UI console (`vivaldi://inspect/#apps`
   → *inspect* below `window.html`). More in the [details](docs/DETAILS.md#troubleshooting).
 
 ## Good to know

@@ -15,7 +15,7 @@ labels: bug
 - OS:
 - Toolbar layout (where are tabs, address bar, panels, status bar?):
 - Monitors / window state (maximized, fullscreen):
-- Smart Auto-Hide version:
+- Better Auto-Hide version:
 
 **Diagnostics**
 Please run [`tools/diagnose.js`](../../tools/diagnose.js) in the UI console and paste the output here:

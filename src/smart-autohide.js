@@ -1,6 +1,6 @@
 /*!
- * Smart Auto-Hide for Vivaldi  –  v0.8.5
- * https://github.com/YOUR-GITHUB-USER/vivaldi-smart-autohide
+ * Better Auto-Hide for Vivaldi  –  v0.8.6
+ * https://github.com/YOUR-GITHUB-USER/vivaldi-better-autohide
  * MIT License
  *
  * Replaces Vivaldi's built-in "UI Auto-hide" with
@@ -43,13 +43,13 @@
 (() => {
   'use strict';
 
-  if (window.SmartAutoHide) return; // loaded twice? → do nothing
+  if (window.BetterAutoHide || window.SmartAutoHide) return; // loaded twice? → do nothing
 
   /* ════════════════════════════════════════════════════════════════════════
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.5';
+  const VERSION = '0.8.6';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
   const SYNC_KEY = 'smartAutoHide.sync.v1';            // copy in chrome.storage.sync (Vivaldi Sync)
   const SAVED_AT_KEY = 'smartAutoHide.savedAt.v1';     // when settings were last changed on THIS device
@@ -57,6 +57,8 @@
   const EDGES = ['top', 'left', 'right', 'bottom'];
   // 'meta' = Command on macOS, Super on Linux (not offered on Windows: the Windows key opens the Start menu).
   const MODIFIERS = ['none', 'ctrl', 'alt', 'shift', 'meta'];
+  // Vivaldi's presets for the macOS window buttons (vivaldi.windowPrivate ControlButtonsPosition), plus 'auto'.
+  const MAC_POSITIONS = ['auto', 'native', 'lightPadding', 'mediumPadding', 'heavyPadding', 'autohideHeavyPadding'];
   const HTML = document.documentElement;
 
   /**
@@ -104,7 +106,7 @@
     ENTRY_SLACK_PX: 8,             // entering the window this close to a trigger zone counts as touching the edge
     PASS_THROUGH_MS: 4000,         // click-through edges: how long the trigger zone steps aside after a click/wheel
     PANEL_NOTIFY_MS: 4000,         // a panel Vivaldi opened by itself stays visible this long
-    TRACE_SIZE: 200,               // entries kept for SmartAutoHide.report()
+    TRACE_SIZE: 200,               // entries kept for BetterAutoHide.report()
   };
 
   /**
@@ -162,6 +164,7 @@
     priority: ['top', 'right', 'left', 'bottom'],   // own order (also the tie-breaker for the delay rule)
     handoffMs: 300,          // after leaving/closing a bar, another edge's open delay starts this much later
     hideMacButtons: true,    // macOS: hide the native window buttons while the top edge is hidden
+    macButtonsPosition: 'auto', // macOS: Vivaldi's preset for the buttons while our top bar is shown ('auto' = Vivaldi's own)
     syncWithVivaldi: true,   // share the settings between devices through Vivaldi Sync (per device)
     instantModifier: 'none',
     requireModifier: false,  // forum request: toolbars open ONLY while the instant-open key is held
@@ -175,10 +178,10 @@
 
   const STRINGS = {
     en: {
-      title: 'Smart Auto-Hide',
+      title: 'Better Auto-Hide',
       intro: 'Per-edge delays for Vivaldi’s toolbars. Changes apply instantly and are saved automatically.',
-      nativeWarning: 'Vivaldi’s built-in “UI Auto-hide” is switched on. Please turn it off – Smart Auto-Hide pauses while it is active so the two don’t fight.',
-      enabled: 'Enable Smart Auto-Hide',
+      nativeWarning: 'Vivaldi’s built-in “UI Auto-hide” is switched on. Please turn it off – Better Auto-Hide pauses while it is active so the two don’t fight.',
+      enabled: 'Enable Better Auto-Hide',
       edge_top: 'Top', edge_left: 'Left', edge_right: 'Right', edge_bottom: 'Bottom',
       detected: 'Detected:',
       noBar: 'No toolbar at this edge',
@@ -241,9 +244,9 @@
       syncWithVivaldi: 'Sync these settings between devices with Vivaldi Sync',
       syncHint: 'Travels with Vivaldi Sync as extension data, so extensions must be among the data you sync. The newest change wins. This switch and debug mode stay per device; turn it off to keep separate settings on this device.',
       exportBtn: 'Export to file\u2026', importBtn: 'Import from file\u2026',
-      exported: 'Saved as smart-autohide-settings.json (see your downloads).',
+      exported: 'Saved as better-autohide-settings.json (see your downloads).',
       imported: 'Settings imported.',
-      importFailed: 'That is not a Smart Auto-Hide settings file.',
+      importFailed: 'That is not a Better Auto-Hide settings file.',
       customPriority: 'Choose myself which edge wins where trigger zones overlap',
       priorityHint: 'Where two trigger zones overlap (in a corner), only one edge reacts. Off: the edge with the shorter \u201cShow after\u201d wins (on a tie: top, right, left, bottom); the list shows the resulting order. On: the order of the list, change it with the arrows. An open toolbar is never covered by another edge\u2019s trigger zone.',
       moveUp: 'Move up', moveDown: 'Move down',
@@ -251,13 +254,17 @@
       handoffHint: 'Coming straight from an open toolbar (or one that just closed), another edge waits this much longer than its \u201cShow after\u201d. Stops toolbars from swapping instantly when you leave one at a corner.',
       hideMacButtons: 'Hide the macOS window buttons (close, minimize, full screen) together with the top toolbar',
       hideMacButtonsHint: 'Uses Vivaldi\u2019s own switch for these buttons. They come back whenever the top toolbar is shown.',
+      macButtonsPosition: 'Window buttons position while the top toolbar is shown',
+      macButtonsPositionHint: 'Vivaldi only offers these fixed positions. Pick the one that lines up with your toolbar: each change shows the top toolbar for a few seconds as a preview.',
+      macpos_auto: 'Automatic (like Vivaldi\u2019s own auto-hide)', macpos_native: 'Native (title bar)', macpos_lightPadding: 'Light padding',
+      macpos_mediumPadding: 'Medium padding', macpos_heavyPadding: 'Heavy padding', macpos_autohideHeavyPadding: 'Auto-hide layout (heavy padding)',
       close: 'Close',
     },
     de: {
-      title: 'Smart Auto-Hide',
+      title: 'Better Auto-Hide',
       intro: 'Verzögerungen pro Bildschirmkante für Vivaldis Leisten. Änderungen wirken sofort und werden automatisch gespeichert.',
-      nativeWarning: 'Vivaldis eingebautes „UI Auto-hide“ ist eingeschaltet. Bitte ausschalten – solange pausiert Smart Auto-Hide, damit sich beide nicht in die Quere kommen.',
-      enabled: 'Smart Auto-Hide aktivieren',
+      nativeWarning: 'Vivaldis eingebautes „UI Auto-hide“ ist eingeschaltet. Bitte ausschalten – solange pausiert Better Auto-Hide, damit sich beide nicht in die Quere kommen.',
+      enabled: 'Better Auto-Hide aktivieren',
       edge_top: 'Oben', edge_left: 'Links', edge_right: 'Rechts', edge_bottom: 'Unten',
       detected: 'Erkannt:',
       noBar: 'Keine Leiste an dieser Kante',
@@ -320,9 +327,9 @@
       syncWithVivaldi: 'Diese Einstellungen per Vivaldi Sync zwischen Ger\u00e4ten abgleichen',
       syncHint: 'L\u00e4uft \u00fcber Vivaldi Sync als Erweiterungsdaten \u2013 Erweiterungen m\u00fcssen also mit synchronisiert werden. Die neueste \u00c4nderung gewinnt. Dieser Schalter und der Debug-Modus gelten pro Ger\u00e4t; ausschalten, um auf diesem Ger\u00e4t eigene Einstellungen zu behalten.',
       exportBtn: 'In Datei exportieren\u2026', importBtn: 'Aus Datei importieren\u2026',
-      exported: 'Als smart-autohide-settings.json gespeichert (siehe Downloads).',
+      exported: 'Als better-autohide-settings.json gespeichert (siehe Downloads).',
       imported: 'Einstellungen importiert.',
-      importFailed: 'Das ist keine Smart-Auto-Hide-Einstellungsdatei.',
+      importFailed: 'Das ist keine Better-Auto-Hide-Einstellungsdatei.',
       customPriority: 'Selbst festlegen, welche Kante gewinnt, wo sich Ausl\u00f6sezonen \u00fcberlappen',
       priorityHint: 'Wo sich zwei Ausl\u00f6sezonen \u00fcberlappen (in einer Ecke), reagiert nur eine Kante. Aus: Die Kante mit dem k\u00fcrzeren \u201eEinblenden nach\u201c gewinnt (bei Gleichstand: oben, rechts, links, unten); die Liste zeigt die sich ergebende Reihenfolge. An: die Reihenfolge der Liste, \u00e4nderbar mit den Pfeilen. Eine offene Leiste wird nie von der Ausl\u00f6sezone einer anderen Kante verdeckt.',
       moveUp: 'Nach oben', moveDown: 'Nach unten',
@@ -330,6 +337,10 @@
       handoffHint: 'Kommt die Maus direkt von einer offenen (oder gerade geschlossenen) Leiste, wartet eine andere Kante so viel l\u00e4nger als ihr \u201eEinblenden nach\u201c. Verhindert, dass beim Verlassen einer Leiste an einer Ecke sofort die n\u00e4chste aufspringt.',
       hideMacButtons: 'macOS-Fensterkn\u00f6pfe (Schlie\u00dfen, Minimieren, Vollbild) zusammen mit der oberen Leiste ausblenden',
       hideMacButtonsHint: 'Nutzt Vivaldis eigenen Schalter f\u00fcr diese Kn\u00f6pfe. Sie erscheinen wieder, sobald die obere Leiste eingeblendet wird.',
+      macButtonsPosition: 'Position der Fensterkn\u00f6pfe bei eingeblendeter oberer Leiste',
+      macButtonsPositionHint: 'Vivaldi bietet nur diese festen Positionen. W\u00e4hle die, die zu deiner Leiste passt: Jede \u00c4nderung blendet die obere Leiste ein paar Sekunden als Vorschau ein.',
+      macpos_auto: 'Automatisch (wie Vivaldis eigenes Auto-hide)', macpos_native: 'Nativ (Titelleiste)', macpos_lightPadding: 'Wenig Abstand',
+      macpos_mediumPadding: 'Mittlerer Abstand', macpos_heavyPadding: 'Viel Abstand', macpos_autohideHeavyPadding: 'Auto-hide-Layout (viel Abstand)',
       close: 'Schließen',
     },
   };
@@ -372,7 +383,7 @@
   let lastHeadingDebug = '';
   let lastUiPointerAt = 0;             // last real pointer activity anywhere in the browser UI
   let lastCandidates = [];             // what the last scan saw (for status/report)
-  const trace = [];                    // ring buffer of decisions (SmartAutoHide.report())
+  const trace = [];                    // ring buffer of decisions (BetterAutoHide.report())
   const uis = new Set();               // all live settings UIs (for refresh)
   const state = { active: false, nativeActive: false, browserWindow: false };
 
@@ -415,7 +426,7 @@
     const text = args.map(a => (a && typeof a === 'object') ? JSON.stringify(a) : String(a)).join(' ');
     trace.push(`${(performance.now() / 1000).toFixed(2)}s ${text}`);
     if (trace.length > TIMING.TRACE_SIZE) trace.shift();
-    if (settings.debug) console.log('%c[SmartAutoHide]', 'color:#d6336c;font-weight:bold', ...args);
+    if (settings.debug) console.log('%c[BetterAutoHide]', 'color:#d6336c;font-weight:bold', ...args);
   }
 
   /** Minimal element factory: h('div', { class: 'x', text: 'hi', onclick: fn }, child, …) */
@@ -676,6 +687,7 @@
       if (typeof DEFAULTS[k] === 'boolean' && typeof raw[k] === 'boolean') s[k] = raw[k];
     }
     if (MODIFIERS.includes(raw.instantModifier)) s.instantModifier = raw.instantModifier;
+    if (MAC_POSITIONS.includes(raw.macButtonsPosition)) s.macButtonsPosition = raw.macButtonsPosition;
     // Own zone order: must name every edge exactly once.
     if (Array.isArray(raw.priority) && raw.priority.length === EDGES.length && EDGES.every(e => raw.priority.includes(e))) {
       s.priority = raw.priority.slice();
@@ -721,7 +733,7 @@
 
   function loadSettings() {
     try { return sanitize(JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')); }
-    catch (err) { console.warn('[SmartAutoHide] Could not read settings, using defaults.', err); return clone(DEFAULTS); }
+    catch (err) { console.warn('[BetterAutoHide] Could not read settings, using defaults.', err); return clone(DEFAULTS); }
   }
 
   /*
@@ -746,9 +758,9 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       try { localStorage.setItem(STORAGE_KEY, json); }
-      catch (err) { console.warn('[SmartAutoHide] Could not save settings (localStorage).', err); }
+      catch (err) { console.warn('[BetterAutoHide] Could not save settings (localStorage).', err); }
       try { if (chromeStorage) chromeStorage.set({ [STORAGE_KEY]: json }); }
-      catch (err) { console.warn('[SmartAutoHide] Could not save settings (chrome.storage).', err); }
+      catch (err) { console.warn('[BetterAutoHide] Could not save settings (chrome.storage).', err); }
     }, 200);
     // Only a change of the shared part counts as "changed on this device" (not the sync switch or debug mode).
     const shared = JSON.stringify(portable(settings));
@@ -860,13 +872,13 @@
   /* ── Export / import (a JSON file) ───────────────────────────────────── */
 
   function exportSettings() {
-    return JSON.stringify({ app: 'smart-autohide', version: VERSION, exportedAt: new Date().toISOString(), settings: portable(settings) }, null, 2);
+    return JSON.stringify({ app: 'better-autohide', version: VERSION, exportedAt: new Date().toISOString(), settings: portable(settings) }, null, 2);
   }
 
   /** Throws on anything that isn't one of our files. */
   function importSettings(text) {
     const data = typeof text === 'string' ? JSON.parse(text) : text;
-    if (!data || data.app !== 'smart-autohide' || !data.settings || typeof data.settings !== 'object') throw new Error('not a settings file');
+    if (!data || !['better-autohide', 'smart-autohide'].includes(data.app) || !data.settings || typeof data.settings !== 'object') throw new Error('not a settings file');
     update(st => {
       const next = withLocalKeys(data.settings);
       for (const k of Object.keys(next)) st[k] = next[k];
@@ -877,7 +889,7 @@
   function downloadExport() {
     const blob = new Blob([exportSettings()], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
-    const a = h('a', { href: url, download: 'smart-autohide-settings.json', style: 'display:none' });
+    const a = h('a', { href: url, download: 'better-autohide-settings.json', style: 'display:none' });
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -1386,7 +1398,7 @@
     scanTimes = scanTimes.filter(ts => now - ts < 3000);
     const throttled = scanTimes.length > 20;
     if (throttled && scanTimes.length === 21) {
-      console.warn('[SmartAutoHide] Many layout rescans – throttling. Please report this (see tools/diagnose.js).');
+      console.warn('[BetterAutoHide] Many layout rescans – throttling. Please report this (see tools/diagnose.js).');
     }
     clearTimeout(scanTimer);
     scanTimer = setTimeout(() => scan(why), throttled ? 2000 : TIMING.SCAN_DEBOUNCE_MS);
@@ -1584,10 +1596,36 @@
    * remembered (to restore exactly its position) and, while the top edge is
    * hidden, turned into 'hidden'. Everywhere else the wrapper is a no-op.
    */
-  const macButtons = { orig: null, wanted: null, hidden: false };
+  const macButtons = { orig: null, wanted: null, applied: null, hidden: false };
 
   function windowId() {
     return typeof window.vivaldiWindowId === 'number' ? window.vivaldiWindowId : null;
+  }
+
+  /**
+   * Where the buttons go while visible. Vivaldi picks its preset for its normal
+   * layout; our floating top tile sits lower, so the user can choose another one.
+   */
+  function visibleMacPosition() {
+    const own = macButtons.wanted || 'native';
+    // Vivaldi hid them itself (e.g. in full screen) → respect that.
+    if (own === 'hidden' || PLATFORM !== 'mac' || !state.active || !canUse(zones.top)) return own;
+    return settings.macButtonsPosition === 'auto' ? autoHideMacPosition() : settings.macButtonsPosition;
+  }
+
+  /*
+   * Our floating top tile is modelled on Vivaldi's own auto-hide, and with that
+   * switched on the buttons line up. So "automatic" = the preset Vivaldi uses for
+   * its own auto-hide: learned whenever Vivaldi positions them while its
+   * auto-hide is on (remembered), until then its 'autohideHeavyPadding' preset.
+   */
+  const OAH_BUTTONS_KEY = 'smartAutoHide.macButtonsAutoHide.v1';
+  function autoHideMacPosition() {
+    try {
+      const v = localStorage.getItem(OAH_BUTTONS_KEY);
+      if (MAC_POSITIONS.includes(v) && v !== 'auto') return v;
+    } catch (_) { /* ignore */ }
+    return 'autohideHeavyPadding';
   }
 
   function wrapMacButtons() {
@@ -1601,7 +1639,11 @@
       wp.setControlButtonsPosition = function (id, position, ...rest) {
         if (windowId() === null || id === windowId()) {
           macButtons.wanted = position;
-          if (macButtons.hidden && position !== 'hidden') position = 'hidden';
+          if (position !== 'hidden' && MAC_POSITIONS.includes(position) && detectNativeAutoHide()) {
+            try { localStorage.setItem(OAH_BUTTONS_KEY, position); } catch (_) { /* ignore */ }   // Vivaldi's own auto-hide is on: learn
+          }
+          if (position !== 'hidden') position = macButtons.hidden ? 'hidden' : visibleMacPosition();
+          macButtons.applied = position;
         }
         return orig.call(this, id, position, ...rest);
       };
@@ -1612,12 +1654,14 @@
   }
 
   function syncMacButtons() {
-    const want = PLATFORM === 'mac' && settings.hideMacButtons && state.active && canUse(zones.top)
+    const hide = PLATFORM === 'mac' && settings.hideMacButtons && state.active && canUse(zones.top)
       && (zones.top.state === 'idle' || zones.top.state === 'armed');
-    if (want === macButtons.hidden) return;
+    const position = hide ? 'hidden' : visibleMacPosition();
+    // Never touched yet and nothing to change (e.g. Windows) → leave Vivaldi alone.
+    if (macButtons.applied === null ? position === (macButtons.wanted || 'native') : position === macButtons.applied) return;
     if (!wrapMacButtons() || windowId() === null) return;
-    macButtons.hidden = want;
-    const position = want ? 'hidden' : (macButtons.wanted || 'native');
+    macButtons.hidden = hide;
+    macButtons.applied = position;
     try {
       const r = macButtons.orig(windowId(), position);
       if (r && typeof r.catch === 'function') r.catch(() => {});
@@ -1625,6 +1669,14 @@
     } catch (err) {
       log('top', 'macOS window buttons: Vivaldi refused', String(err && err.message || err));
     }
+  }
+
+  /** Show the top toolbar for a few seconds (preview of the window-button position). */
+  function previewTop() {
+    const z = zones.top;
+    if (!canUse(z)) return;
+    openZone(z, 'preview');
+    hold(z, 'notify', TIMING.PANEL_NOTIFY_MS);
   }
 
   /* ════════════════════════════════════════════════════════════════════════
@@ -2451,6 +2503,16 @@
     const macButtonsRow = h('div', { class: 'sah-mac-only' },
       checkboxRow(t('hideMacButtons'), () => settings.hideMacButtons, setKey('hideMacButtons'), bind),
       h('small', { class: 'sah-hint sah-block sah-check-hint', text: t('hideMacButtonsHint') }));
+    const macPosSelect = h('select', { class: 'sah-select sah-macpos', 'aria-label': t('macButtonsPosition') },
+      MAC_POSITIONS.map(v => h('option', { value: v, text: t(`macpos_${v}`) })));
+    macPosSelect.addEventListener('change', () => {
+      update(st => { st.macButtonsPosition = macPosSelect.value; });
+      previewTop();
+    });
+    bind(() => { if (macPosSelect.value !== settings.macButtonsPosition) macPosSelect.value = settings.macButtonsPosition; });
+    macButtonsRow.append(
+      h('div', { class: 'sah-row' }, h('label', { text: t('macButtonsPosition') }), macPosSelect),
+      h('small', { class: 'sah-hint sah-block', text: t('macButtonsPositionHint') }));
     bind(() => { macButtonsRow.hidden = PLATFORM !== 'mac'; });
     // Sync & backup.
     const syncRow = h('div', { class: 'sah-sync' },
@@ -2613,7 +2675,7 @@
       if (!refreshBrowserEl() || !document.body) {
         // Vivaldi renders its UI after this script runs → wait up to ~15 s.
         if (++initTries <= 150) setTimeout(init, 100);
-        else console.warn('[SmartAutoHide] #browser not found – mod not started.');
+        else console.warn('[BetterAutoHide] #browser not found – mod not started.');
         return;
       }
       PLATFORM = detectPlatform();
@@ -2628,18 +2690,19 @@
       pullSettings('startup');
       syncPull('startup');
       followUpScans('startup');
-      console.info(`[SmartAutoHide] v${VERSION} running. Settings: Vivaldi Settings → Appearance, or right-click a screen edge.`);
+      console.info(`[BetterAutoHide] v${VERSION} running. Settings: Vivaldi Settings → Appearance, or right-click a screen edge.`);
     } catch (err) {
-      console.error('[SmartAutoHide] failed to start – Vivaldi is unaffected.', err);
+      console.error('[BetterAutoHide] failed to start – Vivaldi is unaffected.', err);
     }
   }
 
-  window.SmartAutoHide = Object.freeze({
+  // Console API. `SmartAutoHide` is the pre-rename name, kept as an alias.
+  window.BetterAutoHide = window.SmartAutoHide = Object.freeze({
     version: VERSION,
     openSettings: openDialog,
     get settings() { return clone(settings); },
     reset: resetSettings,
-    /** e.g. SmartAutoHide.set({ tileGap: 0, zones: { left: { openDelay: 300, opacity: 90 } } }) */
+    /** e.g. BetterAutoHide.set({ tileGap: 0, zones: { left: { openDelay: 300, opacity: 90 } } }) */
     set: patch => update(s => {
       const merge = (dst, src) => {
         for (const [k, v] of Object.entries(src || {})) {
@@ -2655,7 +2718,7 @@
     importSettings,
     rescan: () => scan('manual'),
     status,
-    /** Everything needed for a bug report:  copy(SmartAutoHide.report())  in the UI console. */
+    /** Everything needed for a bug report:  copy(BetterAutoHide.report())  in the UI console. */
     report: () => JSON.stringify({
       version: VERSION,
       time: new Date().toISOString(),
@@ -2668,6 +2731,7 @@
       layout: layoutReport(),
       settings,
       sync: { available: !!syncStorage, savedAt: getSavedAt(), ...syncState },
+      macButtons: { api: !!macButtons.orig, vivaldiWants: macButtons.wanted, applied: macButtons.applied, hidden: macButtons.hidden, autoHidePreset: autoHideMacPosition() },
       trace,
     }, null, 1),
   });
