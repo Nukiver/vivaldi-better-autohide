@@ -39,6 +39,13 @@
   <style id="vivaldi-autohide-css">
     #browser.auto-hide-on .mainbar, #browser.auto-hide-on #panels-container { background-color: var(--colorBgAlphaBlur); backdrop-filter: blur(12px); }
   </style>
+  <script>
+    // Stand-in for Vivaldi's private window API: records where the macOS window
+    // buttons ("traffic lights") are asked to go.
+    window.vivaldiWindowId = 1;
+    window.__controlButtons = [];
+    window.vivaldi = { windowPrivate: { setControlButtonsPosition(id, position) { window.__controlButtons.push(id + ':' + position); } } };
+  </script>
 </head>
 <body>
   <div id="app">
@@ -98,5 +105,9 @@
     };
   </script>
   <script src="../src/smart-autohide.js"></script>
+  <script>
+    // Like Vivaldi's UI after it has rendered: position the window buttons for this layout.
+    setTimeout(() => vivaldi.windowPrivate.setControlButtonsPosition(window.vivaldiWindowId, 'mediumPadding'), 50);
+  </script>
 </body>
 </html>

@@ -44,8 +44,11 @@ run_layout() {
   check "backup of the original"    "cmp -s '$dir/window.html.sah-backup' '$WORK/original.html'"
   check "settings page on by default" "grep -q 'settingsPage: true' '$dir/smart-autohide.config.js'"
 
-  "$SH" "$INSTALL" --quiet --no-settings-page --path "$base"
-  check "--no-settings-page"         "grep -q 'settingsPage: false' '$dir/smart-autohide.config.js'"
+  # The wrapper must also work from a GitHub ZIP, where the scripts lost their executable bit.
+  rm -rf "$WORK/noexec" && cp -R "$ROOT/install" "$WORK/noexec" && chmod -x "$WORK/noexec"/*.sh
+  cp -R "$ROOT/src" "$WORK/src" 2>/dev/null || true
+  "$SH" "$WORK/noexec/install-without-settings-page.sh" --quiet --path "$base"
+  check "--no-settings-page (wrapper, no executable bit)" "grep -q 'settingsPage: false' '$dir/smart-autohide.config.js'"
   check "still three lines"          "[ \$(grep -c 'smart-autohide -->' '$dir/window.html') -eq 3 ]"
 
   "$SH" "$INSTALL" --quiet --uninstall --path "$base"

@@ -70,6 +70,14 @@ machine.
   global by default, or can be set **per edge**.
 - **One toolbar at a time** (like Vivaldi): side bars use the full window height,
   and opening another edge closes the current one.
+- **Overlapping trigger zones handled:** an open toolbar is never covered by
+  another edge's trigger zone, so buttons at its ends work. In a corner where two
+  zones overlap, the edge with the shorter "Show after" wins, or set your own
+  order (e.g. top → right → left → bottom).
+- **macOS:** the window buttons (close, minimize, full screen) hide together with
+  the top toolbar.
+- **Sync & backup:** settings travel between your devices with Vivaldi Sync, and
+  can be exported to / imported from a JSON file.
 - **Window-frame aware:** operating systems count the outermost pixels of a
   window as frame or resize border. Pushing the mouse against the top of the
   screen keeps the bar open, and so does reaching into the resize border of a
@@ -133,8 +141,8 @@ administrator.
 Vivaldi lives in `/opt/vivaldi`, so the installer needs `sudo`:
 
 ```bash
-sudo ./install/install.sh
-sudo ./install/install.sh --register-autopatch   # re-apply after every Vivaldi update
+sudo bash install/install.sh
+sudo bash install/install.sh --register-autopatch   # re-apply after every Vivaldi update
 ```
 
 `--register-autopatch` adds a package-manager hook:
@@ -150,13 +158,13 @@ Your terminal needs permission to change apps: *System Settings → Privacy &
 Security → App Management* → enable Terminal (or iTerm …). Then:
 
 ```bash
-./install/install.sh
-./install/install.sh --register-autopatch    # LaunchAgent: re-apply when Vivaldi updates
+bash install/install.sh
+bash install/install.sh --register-autopatch    # LaunchAgent: re-apply when Vivaldi updates
 ```
 
 Modifying the app bundle breaks Apple's code seal of the bundle. Vivaldi still
 starts normally, but if Vivaldi's built-in updater complains, run
-`./install/install.sh --uninstall`, update Vivaldi, then install again. For the
+`bash install/install.sh --uninstall`, update Vivaldi, then install again. For the
 LaunchAgent you may also have to allow `/bin/bash` under *App Management*.
 
 ### All installer options
@@ -187,6 +195,20 @@ e.g. part of a scrollbar at the right edge. If that gets in your way, tick
 **Click-through** for that edge (see FAQ).
 
 ## FAQ
+
+**Two edges fight over the corner / a button at the end of an open toolbar opens another edge.**
+Fixed in 0.8.4. While a toolbar is open, the other edges' trigger zones are
+shortened so they don't cover it. Where two closed edges' zones overlap, only one
+reacts: by default the edge with the shorter "Show after", or your own order under
+*Behaviour → Overlapping trigger zones*.
+
+**Do my settings sync between computers?**
+With *Sync these settings between devices with Vivaldi Sync* on (default), they
+ride along with Vivaldi Sync as extension data. The newest change wins. The sync
+switch and debug mode stay per device. A freshly installed device waits for the
+synced copy instead of pushing its defaults. If it doesn't arrive, check that
+extensions are among your synced data and look at `vivaldi://sync-internals`
+("Extension settings"). The fallback is *Export to file… / Import from file…*.
 
 **What does "Clicking the edge shows the toolbar immediately" do?**
 When the mouse is in a trigger zone, a left click opens the toolbar without
@@ -274,6 +296,12 @@ tools/diagnose.js        diagnostics snippet for bug reports
 - If a toolbar colour doesn't match your theme, please attach
   `copy(SmartAutoHide.report())` to an issue. Its `colors` section shows where
   each colour came from.
+- Hiding the macOS window buttons uses an undocumented Vivaldi function
+  (`vivaldi.windowPrivate.setControlButtonsPosition`). If a Vivaldi update
+  changes it, the buttons simply stay visible. Turn the option off if they end up
+  misplaced.
+- Settings sync relies on Vivaldi syncing the extension data of its own UI.
+  Untested across real devices so far; please report whether it works for you.
 - The trigger strip covers the outermost few px of the page (e.g. the outer
   edge of a scrollbar at the right screen edge). With **Click-through** on for
   that edge, the first click or wheel step there unlocks it and everything after
@@ -296,7 +324,7 @@ tools/diagnose.js        diagnostics snippet for bug reports
 ```bash
 npm install
 npx playwright install chromium     # or: set CHROME_PATH to an installed Chrome
-npm test                            # mod behaviour, ~80 tests in headless Chromium
+npm test                            # mod behaviour, ~95 tests in headless Chromium
 bash test/installer-test.sh         # Linux/macOS installer
 powershell -File test\installer-test.ps1   # Windows installer
 ```
@@ -310,8 +338,8 @@ layout.
 ## Deutsch – Kurzanleitung
 
 1. Repository als ZIP herunterladen und an einem festen Ort entpacken.
-2. Windows: **`install\install.cmd`** doppelklicken. Linux: `sudo ./install/install.sh`.
-   macOS: `./install/install.sh` (vorher dem Terminal unter *Datenschutz &
+2. Windows: **`install\install.cmd`** doppelklicken. Linux: `sudo bash install/install.sh`.
+   macOS: `bash install/install.sh` (vorher dem Terminal unter *Datenschutz &
    Sicherheit → App-Verwaltung* erlauben). Danach Vivaldi komplett neu starten.
 3. *Einstellungen → Darstellung → UI Auto-hide*: Vivaldis eigenes Auto-hide
    **ausschalten**. Direkt darunter erscheinen die Smart-Auto-Hide-Einstellungen
@@ -323,6 +351,9 @@ layout.
 Scrollleiste unter der rechten Auslösezone? In der Karte *Rechts*
 **Durchklickbar (Scrollleisten-freundlich)** ankreuzen: Verweilen blendet weiter
 ein, Klicken/Mausrad geht (nach dem ersten Klick) an die Webseite.
+
+Einstellungen werden per Vivaldi Sync zwischen Geräten abgeglichen und lassen sich unter
+**Sync & Sicherung** in eine Datei exportieren bzw. daraus importieren.
 
 Entfernen: `install\uninstall.cmd` bzw. `install.sh --uninstall`.
 

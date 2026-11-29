@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.4 – unreleased
+
+- Fix: overlapping trigger zones. An open toolbar is no longer covered by another edge's
+  trigger zone: those zones are shortened by the space the open tile takes, so buttons at the
+  ends of a toolbar work. This also ends the flip-flopping between two edges.
+- New: *Overlapping trigger zones* (Behaviour). In a corner where two zones overlap, the
+  edge with the shorter "Show after" wins (ties: top, right, left, bottom), or choose your
+  own order with arrow buttons.
+- New (macOS): the window buttons (close, minimize, full screen) hide together with the top
+  toolbar. It uses Vivaldi's own `setControlButtonsPosition('hidden')` and restores exactly
+  the position Vivaldi asked for. Option, on by default.
+- New: *Sync & backup*. Settings travel between devices with Vivaldi Sync
+  (`chrome.storage.sync`, newest change wins, a fresh device never overwrites with defaults;
+  the sync switch and debug mode stay per device). *Export to file… / Import from file…*
+  for a JSON backup. Also available as `SmartAutoHide.exportSettings()` /
+  `importSettings(json)`.
+- Fix: the README told macOS/Linux users to run `./install/install.sh`, which fails when the
+  executable bit is lost (GitHub ZIP). It's now `bash install/install.sh`, and
+  `install-without-settings-page.sh` calls install.sh through bash.
+
 ## 0.8.3 – unreleased
 
 - New, per edge: **Click-through (scrollbar-friendly)**, for a page scrollbar under the

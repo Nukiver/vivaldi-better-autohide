@@ -99,7 +99,8 @@ html[data-sah-notransition] :is([data-sah-zone], .sah-tile) { transition: none !
 .sah-strip[data-edge="left"]   { left: 0;   top: 0;  bottom: 0; width: var(--sah-trigger-left); }
 .sah-strip[data-edge="right"]  { right: 0;  top: 0;  bottom: 0; width: var(--sah-trigger-right); }
 
-/* Top/bottom strips win in the corners. */
+/* Top/bottom strips win in the corners – fallback; the script sets the order
+   ("Overlapping trigger zones") and shortens strips next to an open tile. */
 .sah-strip[data-edge="top"], .sah-strip[data-edge="bottom"] { z-index: 2147483001; }
 
 /*
@@ -249,6 +250,15 @@ html[data-sah-debug][data-sah-active] [data-sah-zone] { outline: 1px dashed rgba
 .sah-key:focus-visible { outline: 2px solid var(--sah-accent); outline-offset: 2px; }
 .sah-note[hidden], .sah-require[hidden] { display: none; }
 .sah-require { margin: 2px 0 8px calc(10.5em + 12px); }
+.sah-mac-only[hidden], .sah-sync[hidden] { display: none; }
+.sah-backup-msg:empty { display: none; }
+.sah-backup-msg.sah-bad { color: #e5484d; }
+.sah-priority { list-style: decimal; margin: 4px 0 8px 21px; padding-left: 1.4em; max-width: 340px; }
+.sah-priority li { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+.sah-priority-name { flex: 1; }
+.sah-priority.sah-auto li { opacity: 0.75; }
+.sah-btn.sah-arrow { padding: 0 7px; min-width: 0; line-height: 1.5; font-size: 0.8em; }
+.sah-btn.sah-arrow:disabled { opacity: 0.35; cursor: default; border-color: transparent; }
 
 /* Dialog */
 .sah-backdrop {

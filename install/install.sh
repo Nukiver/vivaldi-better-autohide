@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Smart Auto-Hide for Vivaldi – installer for Linux and macOS
 #
-#   ./install.sh                        install / update
-#   ./install.sh --no-settings-page     don't add the section to Vivaldi's settings page
-#                                       (settings: right-click any screen edge)
-#   ./install.sh --path DIR             look for Vivaldi below DIR (unusual install location)
-#   ./install.sh --register-autopatch   re-apply automatically after every Vivaldi update
-#   ./install.sh --unregister-autopatch remove that again
-#   ./install.sh --uninstall            remove the mod (combine with --unregister-autopatch)
-#   ./install.sh --quiet                only print errors (used by the auto-patch hooks)
+#   bash install.sh                        install / update
+#   bash install.sh --no-settings-page     don't add the section to Vivaldi's settings page
+#                                          (settings: right-click any screen edge)
+#   bash install.sh --path DIR             look for Vivaldi below DIR (unusual install location)
+#   bash install.sh --register-autopatch   re-apply automatically after every Vivaldi update
+#   bash install.sh --unregister-autopatch remove that again
+#   bash install.sh --uninstall            remove the mod (combine with --unregister-autopatch)
+#   bash install.sh --quiet                only print errors (used by the auto-patch hooks)
 #
 # Linux:  Vivaldi lives in /opt/vivaldi (deb, rpm, AUR) → run with sudo.
 # macOS:  your terminal needs "App Management" permission:

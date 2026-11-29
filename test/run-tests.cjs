@@ -366,7 +366,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.3' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.4' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 
@@ -890,6 +890,205 @@ async function freshPage() {
     await page.mouse.move(800, 600); await sleep(700);
     await page.evaluate(() => { const b = document.getElementById('browser'); b.classList.replace('mac', 'win'); });
     await page.evaluate(() => window.SmartAutoHide.set({ openOnEdgeExit: false }));
+  });
+
+  console.log('Overlapping trigger zones & macOS window buttons (0.8.4)');
+  const topAt = (x, y) => page.evaluate(([x, y]) => { const el = document.elementFromPoint(x, y); return el.classList.contains('sah-strip') ? el.dataset.edge : (el.closest('[data-sah-zone]') || el).getAttribute('data-sah-zone') || el.id || el.className; }, [x, y]);
+  await test('corner: the edge with the shorter "Show after" wins by default', async () => {
+    assert((await topAt(2, 2)) === 'top', 'top (150 ms) should beat left (400 ms): ' + await topAt(2, 2));
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { left: { openDelay: 100 } } }));
+    assert((await topAt(2, 2)) === 'left', 'left (100 ms) should win now: ' + await topAt(2, 2));
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { left: { openDelay: 400 } } }));
+  });
+  await test('corner: own order when "choose myself" is on', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ customPriority: true, priority: ['left', 'top', 'right', 'bottom'] }));
+    assert((await topAt(2, 2)) === 'left', 'left first in own order: ' + await topAt(2, 2));
+    assert((await topAt(1597, 1)) === 'top', 'top before right: ' + await topAt(1597, 1));
+    await page.evaluate(() => window.SmartAutoHide.set({ customPriority: false, priority: ['top', 'right', 'left', 'bottom'] }));
+  });
+  await test('an open top bar is not covered by a wide side zone (no flip-flopping)', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { left: { triggerSize: 30 }, right: { triggerSize: 30 } } }));
+    await page.mouse.move(800, 1);
+    await sleep(400);
+    assert((await attr('data-sah-top')) === 'open', 'precondition: top open');
+    const tile = await rect('.sah-tile[data-sah-tile="top"]');
+    assert((await topAt(20, 30)) !== 'left', 'left zone still covers the top bar');
+    await page.mouse.move(20, 30, { steps: 5 });                    // a button at the left end of the address bar
+    await page.mouse.move(1580, 30, { steps: 5 });                  // … and at the right end
+    await sleep(900);
+    const r = { top: await attr('data-sah-top'), left: await attr('data-sah-left'), right: await attr('data-sah-right') };
+    assert(r.top === 'open' && r.left === null && r.right === null, JSON.stringify(r));
+    const clip = await page.evaluate(() => document.querySelector('.sah-strip[data-edge="left"]').style.top);
+    assert(clip === `${Math.ceil(tile.b)}px`, `left zone should start below the tile (${tile.b}): ${clip}`);
+    await page.mouse.move(10, 600);                                 // below the tile the left zone still works
+    await sleep(600);
+    assert((await attr('data-sah-left')) === 'open', 'left zone below the top bar broken');
+    await page.mouse.move(800, 450);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-left'), null, { timeout: 3000 });
+    await sleep(500);
+  });
+  await test('an open side bar is not covered by a tall top zone; zones are whole again when closed', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { left: { triggerSize: 6 }, right: { triggerSize: 6 }, top: { triggerSize: 20 } } }));
+    await page.mouse.move(1, 450);
+    await sleep(600);
+    assert((await attr('data-sah-left')) === 'open', 'precondition: left open');
+    await page.mouse.move(100, 10, { steps: 5 });                   // top of the tab bar
+    await sleep(700);
+    assert((await attr('data-sah-left')) === 'open' && (await attr('data-sah-top')) === null, 'top zone took over the tab bar');
+    await page.mouse.move(800, 450);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-left'), null, { timeout: 3000 });
+    const styles = await page.evaluate(() => [...document.querySelectorAll('.sah-strip')].map(s => s.style.top + s.style.left + s.style.bottom + s.style.right).join(''));
+    assert(styles === '', 'strips still shortened: ' + styles);
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { top: { triggerSize: 3 } } }));
+    await sleep(300);
+  });
+  await test('settings: automatic order is shown read-only, own order can be changed with the arrows', async () => {
+    const r = await page.evaluate(() => {
+      window.SmartAutoHide.openSettings();
+      const list = () => [...document.querySelectorAll('.sah-dialog .sah-priority li')].map(li => li.dataset.edge).join(',');
+      const auto = list();
+      const autoDisabled = [...document.querySelectorAll('.sah-dialog .sah-priority .sah-arrow')].every(b => b.disabled);
+      const cb = [...document.querySelectorAll('.sah-dialog .sah-check')].find(r => r.textContent.includes('which edge wins')).querySelector('input');
+      cb.click();
+      const own = list();
+      document.querySelector('.sah-dialog .sah-priority li[data-edge="left"] [data-move="left:-1"]').click();
+      const moved = list();
+      const stored = window.SmartAutoHide.settings.priority.join(',');
+      document.querySelector('.sah-dialog .sah-close').click();
+      return { auto, autoDisabled, own, moved, stored };
+    });
+    assert(r.auto === 'top,bottom,left,right' && r.autoDisabled, 'automatic: ' + JSON.stringify(r));
+    assert(r.own === 'top,right,left,bottom' && r.moved === 'top,left,right,bottom' && r.stored === r.moved, 'own: ' + JSON.stringify(r));
+    await page.evaluate(() => window.SmartAutoHide.set({ customPriority: false, priority: ['top', 'right', 'left', 'bottom'] }));
+  });
+  const lastButtons = () => page.evaluate(() => window.__controlButtons[window.__controlButtons.length - 1]);
+  await test('Windows: the macOS window-button switch is never touched', async () => {
+    const before = await page.evaluate(() => window.__controlButtons.length);
+    assert((await lastButtons()) === '1:mediumPadding', 'left hidden by an earlier macOS test: ' + await lastButtons());
+    await page.mouse.move(800, 1); await sleep(400);                // top opens and closes again
+    await page.mouse.move(800, 600);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-top'), null, { timeout: 3000 });
+    const calls = await page.evaluate(n => window.__controlButtons.slice(n).join(), before);
+    assert(calls === '', 'called on Windows: ' + calls);
+    assert(!(await page.evaluate(() => { window.SmartAutoHide.openSettings(); const v = !document.querySelector('.sah-dialog .sah-mac-only').hidden; document.querySelector('.sah-dialog .sah-close').click(); return v; })), 'mac option shown on Windows');
+  });
+  await test('macOS: window buttons hide with the top bar and come back in Vivaldi’s own position', async () => {
+    await page.evaluate(() => { document.getElementById('browser').classList.replace('win', 'mac'); window.SmartAutoHide.rescan(); });
+    await sleep(100);
+    assert((await lastButtons()) === '1:hidden', 'not hidden: ' + await lastButtons());
+    await page.evaluate(() => vivaldi.windowPrivate.setControlButtonsPosition(1, 'heavyPadding'));   // Vivaldi re-lays out
+    assert((await lastButtons()) === '1:hidden', 'Vivaldi’s own call showed them again');
+    await page.mouse.move(800, 1);
+    await sleep(400);
+    assert((await attr('data-sah-top')) === 'open' && (await lastButtons()) === '1:heavyPadding', 'not back with the top bar: ' + await lastButtons());
+    await page.mouse.move(800, 600);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-top'), null, { timeout: 3000 });
+    assert((await lastButtons()) === '1:hidden', 'not hidden again');
+    await page.evaluate(() => window.SmartAutoHide.set({ hideMacButtons: false }));
+    assert((await lastButtons()) === '1:heavyPadding', 'option off: not restored');
+    await page.evaluate(() => window.SmartAutoHide.set({ hideMacButtons: true }));
+    assert((await lastButtons()) === '1:hidden', 'option on again: not hidden');
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { top: { enabled: false } } }));
+    assert((await lastButtons()) === '1:heavyPadding', 'top edge not auto-hidden: buttons must be visible');
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { top: { enabled: true } } }));
+    await page.evaluate(() => { document.getElementById('browser').classList.replace('mac', 'win'); window.SmartAutoHide.rescan(); });
+    await sleep(100);
+    assert((await lastButtons()) === '1:heavyPadding', 'back on Windows: not restored');
+  });
+
+  console.log('Sync & backup (0.8.4)');
+  await test('export / import: a JSON file without the per-device switches; junk is refused', async () => {
+    const r = await page.evaluate(() => {
+      const json = window.SmartAutoHide.exportSettings();
+      const data = JSON.parse(json);
+      data.settings.zones.left.openDelay = 999;
+      data.settings.debug = true;                                   // must not be imported
+      window.SmartAutoHide.importSettings(JSON.stringify(data));
+      let refused = false;
+      try { window.SmartAutoHide.importSettings('{"zones":{}}'); } catch (e) { refused = true; }
+      const now = window.SmartAutoHide.settings;
+      return { app: data.app, hasLocal: 'syncWithVivaldi' in JSON.parse(json).settings || 'debug' in JSON.parse(json).settings,
+        imported: now.zones.left.openDelay, debug: now.debug, refused };
+    });
+    assert(r.app === 'smart-autohide' && !r.hasLocal && r.imported === 999 && r.debug === false && r.refused, JSON.stringify(r));
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { left: { openDelay: 400 } } }));
+  });
+  await test('export / import buttons in the settings (download + file picker)', async () => {
+    await page.evaluate(() => window.SmartAutoHide.openSettings());
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('.sah-dialog >> text=Export to file')]);
+    const text = require('fs').readFileSync(await download.path(), 'utf8');
+    assert(download.suggestedFilename() === 'smart-autohide-settings.json' && JSON.parse(text).app === 'smart-autohide', 'bad export');
+    const data = JSON.parse(text); data.settings.zones.right.closeDelay = 1234;
+    await page.setInputFiles('.sah-dialog .sah-import-file', { name: 's.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
+    await page.waitForFunction(() => window.SmartAutoHide.settings.zones.right.closeDelay === 1234, null, { timeout: 2000 });
+    await page.setInputFiles('.sah-dialog .sah-import-file', { name: 'x.json', mimeType: 'application/json', buffer: Buffer.from('hello') });
+    await page.waitForFunction(() => document.querySelector('.sah-dialog .sah-backup-msg').classList.contains('sah-bad'), null, { timeout: 2000 });
+    const syncShown = await page.evaluate(() => !document.querySelector('.sah-dialog .sah-sync').hidden);
+    await page.evaluate(() => document.querySelector('.sah-dialog .sah-close').click());
+    assert(!syncShown, 'sync switch shown without chrome.storage.sync');
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { right: { closeDelay: 400 } } }));
+  });
+  // Two "devices" = two separate profiles; chrome.storage.sync is faked per device.
+  const fakeSync = seed => {
+    window.__syncData = seed || {};
+    window.__syncSets = 0;
+    const listeners = [];
+    window.__syncFire = (key, value) => { window.__syncData[key] = value; listeners.forEach(l => l({ [key]: { newValue: value } }, 'sync')); };
+    window.chrome = window.chrome || {};
+    window.chrome.storage = {
+      sync: {
+        get(k, cb) { setTimeout(() => cb({ [k]: window.__syncData[k] }), 0); },
+        set(o, cb) { window.__syncSets++; Object.assign(window.__syncData, o); setTimeout(() => cb && cb(), 0); },
+      },
+      onChanged: { addListener: l => listeners.push(l) },
+    };
+  };
+  const device = async seed => {
+    const c = await browser.newContext({ viewport: { width: 1600, height: 900 } });
+    await c.addInitScript(fakeSync, seed);
+    const p = await c.newPage();
+    await p.goto(URL);
+    await p.waitForFunction(() => window.SmartAutoHide && document.documentElement.hasAttribute('data-sah-active'));
+    await sleep(300);
+    return { c, p };
+  };
+  await test('Vivaldi Sync: a fresh device pushes nothing; a change is pushed (without per-device keys)', async () => {
+    const A = await device();
+    try {
+      assert((await A.p.evaluate(() => window.__syncSets)) === 0, 'fresh device pushed its defaults');
+      await A.p.evaluate(() => window.SmartAutoHide.set({ zones: { left: { openDelay: 777 } } }));
+      await sleep(2600);
+      const item = await A.p.evaluate(() => JSON.parse(window.__syncData['smartAutoHide.sync.v1']));
+      assert(item.settings.zones.left.openDelay === 777 && item.savedAt > 0 && !('syncWithVivaldi' in item.settings), JSON.stringify(item).slice(0, 200));
+      const savedAt = await A.p.evaluate(() => JSON.parse(window.SmartAutoHide.report()).sync.savedAt);
+      await A.p.evaluate(() => window.SmartAutoHide.debug(true));    // per-device: not a "change"
+      await A.p.evaluate(() => window.SmartAutoHide.debug(false));
+      assert((await A.p.evaluate(() => JSON.parse(window.SmartAutoHide.report()).sync.savedAt)) === savedAt, 'debug mode counted as a change');
+      globalThis.__syncFromA = await A.p.evaluate(() => window.__syncData);
+    } finally { await A.c.close(); }
+  });
+  await test('Vivaldi Sync: another device adopts it, its own change flows back, older copies are ignored', async () => {
+    const B = await device(globalThis.__syncFromA);
+    const A = await device(globalThis.__syncFromA);
+    try {
+      assert((await B.p.evaluate(() => window.SmartAutoHide.settings.zones.left.openDelay)) === 777, 'B did not adopt');
+      assert((await B.p.evaluate(() => window.__syncSets)) === 0, 'B pushed back what it just adopted');
+      await B.p.evaluate(() => window.SmartAutoHide.set({ zones: { left: { openDelay: 555 } } }));
+      await sleep(2600);
+      const fromB = await B.p.evaluate(() => window.__syncData['smartAutoHide.sync.v1']);
+      await A.p.evaluate(v => window.__syncFire('smartAutoHide.sync.v1', v), fromB);
+      await sleep(100);
+      assert((await A.p.evaluate(() => window.SmartAutoHide.settings.zones.left.openDelay)) === 555, 'A did not adopt B’s change');
+      const old = JSON.stringify({ savedAt: 1, settings: { zones: { left: { openDelay: 111 } } } });
+      await A.p.evaluate(v => window.__syncFire('smartAutoHide.sync.v1', v), old);
+      await sleep(100);
+      assert((await A.p.evaluate(() => window.SmartAutoHide.settings.zones.left.openDelay)) === 555, 'adopted an older copy');
+      await A.p.evaluate(() => window.SmartAutoHide.set({ syncWithVivaldi: false }));
+      const newer = JSON.stringify({ savedAt: Date.now() + 60000, settings: { zones: { left: { openDelay: 222 } } } });
+      await A.p.evaluate(v => window.__syncFire('smartAutoHide.sync.v1', v), newer);
+      await sleep(100);
+      assert((await A.p.evaluate(() => window.SmartAutoHide.settings.zones.left.openDelay)) === 555, 'adopted although sync is off');
+    } finally { await A.c.close(); await B.c.close(); }
   });
 
   console.log('Multiple windows (0.3.0)');

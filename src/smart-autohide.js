@@ -1,5 +1,5 @@
 /*!
- * Smart Auto-Hide for Vivaldi  –  v0.8.3
+ * Smart Auto-Hide for Vivaldi  –  v0.8.4
  * https://github.com/YOUR-GITHUB-USER/vivaldi-smart-autohide
  * MIT License
  *
@@ -49,8 +49,11 @@
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.3';
+  const VERSION = '0.8.4';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
+  const SYNC_KEY = 'smartAutoHide.sync.v1';            // copy in chrome.storage.sync (Vivaldi Sync)
+  const SAVED_AT_KEY = 'smartAutoHide.savedAt.v1';     // when settings were last changed on THIS device
+  const LOCAL_ONLY = ['syncWithVivaldi', 'debug'];     // never synced, exported or imported
   const EDGES = ['top', 'left', 'right', 'bottom'];
   // 'meta' = Command on macOS, Super on Linux (not offered on Windows: the Windows key opens the Start menu).
   const MODIFIERS = ['none', 'ctrl', 'alt', 'shift', 'meta'];
@@ -154,6 +157,10 @@
     revealOnFocus: true,
     clickEdgeOpensNow: true,
     openOnEdgeExit: false,   // leaving the window over an edge (resize border, macOS menu bar) opens that edge
+    customPriority: false,   // overlapping trigger zones: false = shortest "Show after" wins, true = `priority`
+    priority: ['top', 'right', 'left', 'bottom'],   // own order (also the tie-breaker for the delay rule)
+    hideMacButtons: true,    // macOS: hide the native window buttons while the top edge is hidden
+    syncWithVivaldi: true,   // share the settings between devices through Vivaldi Sync (per device)
     instantModifier: 'none',
     requireModifier: false,  // forum request: toolbars open ONLY while the instant-open key is held
     staleHoverMs: 6000,      // anti-stuck: close if the mouse "rests" on a bar this long (0 = off)
@@ -227,6 +234,19 @@
       reset: 'Reset to defaults',
       resetConfirm: 'Click again to reset everything',
       rightClickHint: 'Tip: right-click any screen edge to open these settings in a window.',
+      priorityHead: 'Overlapping trigger zones',
+      syncBackup: 'Sync & backup',
+      syncWithVivaldi: 'Sync these settings between devices with Vivaldi Sync',
+      syncHint: 'Travels with Vivaldi Sync as extension data, so extensions must be among the data you sync. The newest change wins. This switch and debug mode stay per device; turn it off to keep separate settings on this device.',
+      exportBtn: 'Export to file\u2026', importBtn: 'Import from file\u2026',
+      exported: 'Saved as smart-autohide-settings.json (see your downloads).',
+      imported: 'Settings imported.',
+      importFailed: 'That is not a Smart Auto-Hide settings file.',
+      customPriority: 'Choose myself which edge wins where trigger zones overlap',
+      priorityHint: 'Where two trigger zones overlap (in a corner), only one edge reacts. Off: the edge with the shorter \u201cShow after\u201d wins (on a tie: top, right, left, bottom); the list shows the resulting order. On: the order of the list, change it with the arrows. An open toolbar is never covered by another edge\u2019s trigger zone.',
+      moveUp: 'Move up', moveDown: 'Move down',
+      hideMacButtons: 'Hide the macOS window buttons (close, minimize, full screen) together with the top toolbar',
+      hideMacButtonsHint: 'Uses Vivaldi\u2019s own switch for these buttons. They come back whenever the top toolbar is shown.',
       close: 'Close',
     },
     de: {
@@ -291,6 +311,19 @@
       reset: 'Auf Standard zurücksetzen',
       resetConfirm: 'Zum Zurücksetzen von allem erneut klicken',
       rightClickHint: 'Tipp: Rechtsklick auf einen Bildschirmrand öffnet diese Einstellungen als Fenster.',
+      priorityHead: '\u00dcberlappende Ausl\u00f6sezonen',
+      syncBackup: 'Sync & Sicherung',
+      syncWithVivaldi: 'Diese Einstellungen per Vivaldi Sync zwischen Ger\u00e4ten abgleichen',
+      syncHint: 'L\u00e4uft \u00fcber Vivaldi Sync als Erweiterungsdaten \u2013 Erweiterungen m\u00fcssen also mit synchronisiert werden. Die neueste \u00c4nderung gewinnt. Dieser Schalter und der Debug-Modus gelten pro Ger\u00e4t; ausschalten, um auf diesem Ger\u00e4t eigene Einstellungen zu behalten.',
+      exportBtn: 'In Datei exportieren\u2026', importBtn: 'Aus Datei importieren\u2026',
+      exported: 'Als smart-autohide-settings.json gespeichert (siehe Downloads).',
+      imported: 'Einstellungen importiert.',
+      importFailed: 'Das ist keine Smart-Auto-Hide-Einstellungsdatei.',
+      customPriority: 'Selbst festlegen, welche Kante gewinnt, wo sich Ausl\u00f6sezonen \u00fcberlappen',
+      priorityHint: 'Wo sich zwei Ausl\u00f6sezonen \u00fcberlappen (in einer Ecke), reagiert nur eine Kante. Aus: Die Kante mit dem k\u00fcrzeren \u201eEinblenden nach\u201c gewinnt (bei Gleichstand: oben, rechts, links, unten); die Liste zeigt die sich ergebende Reihenfolge. An: die Reihenfolge der Liste, \u00e4nderbar mit den Pfeilen. Eine offene Leiste wird nie von der Ausl\u00f6sezone einer anderen Kante verdeckt.',
+      moveUp: 'Nach oben', moveDown: 'Nach unten',
+      hideMacButtons: 'macOS-Fensterkn\u00f6pfe (Schlie\u00dfen, Minimieren, Vollbild) zusammen mit der oberen Leiste ausblenden',
+      hideMacButtonsHint: 'Nutzt Vivaldis eigenen Schalter f\u00fcr diese Kn\u00f6pfe. Sie erscheinen wieder, sobald die obere Leiste eingeblendet wird.',
       close: 'Schließen',
     },
   };
@@ -635,6 +668,10 @@
       if (typeof DEFAULTS[k] === 'boolean' && typeof raw[k] === 'boolean') s[k] = raw[k];
     }
     if (MODIFIERS.includes(raw.instantModifier)) s.instantModifier = raw.instantModifier;
+    // Own zone order: must name every edge exactly once.
+    if (Array.isArray(raw.priority) && raw.priority.length === EDGES.length && EDGES.every(e => raw.priority.includes(e))) {
+      s.priority = raw.priority.slice();
+    }
     if (s.instantModifier === 'meta' && detectPlatform() === 'win') s.instantModifier = 'none';
     // Appearance. Older versions: animationMs/tileGap/tileRadius were global and
     // opacity/blur lived per edge (0.4) or globally as barOpacity/barBlur (0.3).
@@ -704,6 +741,138 @@
       try { if (chromeStorage) chromeStorage.set({ [STORAGE_KEY]: json }); }
       catch (err) { console.warn('[SmartAutoHide] Could not save settings (chrome.storage).', err); }
     }, 200);
+    // Only a change of the shared part counts as "changed on this device" (not the sync switch or debug mode).
+    const shared = JSON.stringify(portable(settings));
+    if (shared !== lastShared) {
+      lastShared = shared;
+      setSavedAt(Date.now());
+      queueSyncPush();
+    }
+  }
+
+  /*
+   * Vivaldi Sync. chrome.storage.sync is the "extension settings" data that
+   * Chromium-based sync carries between devices – Vivaldi Sync included. We
+   * keep ONE item there: { savedAt, settings } (without the per-device keys).
+   * The newest change wins:
+   *   - a local change is pushed (debounced: sync allows ~120 writes/minute)
+   *   - an incoming copy that is newer than our last change is adopted
+   * A device that never changed anything never pushes – a fresh install must
+   * not overwrite the other devices' settings with defaults before the synced
+   * copy has arrived.
+   */
+  const syncStorage = (() => {
+    try { return (window.chrome && chrome.storage && chrome.storage.sync) ? chrome.storage.sync : null; }
+    catch (err) { return null; }
+  })();
+  let syncPushTimer = 0;
+  const syncState = { pushedAt: 0, adoptedAt: 0, error: '' };
+  let lastShared = '';   // JSON of portable(settings) as last saved/received
+
+  function getSavedAt() {
+    try { return Number(localStorage.getItem(SAVED_AT_KEY)) || 0; } catch (err) { return 0; }
+  }
+  function setSavedAt(ts) {
+    try { localStorage.setItem(SAVED_AT_KEY, String(ts)); } catch (err) { /* ignore */ }
+  }
+
+  /** The part of the settings that is shared (sync, export). */
+  function portable(st) {
+    const out = clone(st);
+    for (const k of LOCAL_ONLY) delete out[k];
+    return out;
+  }
+
+  /** Adopt shared settings, keeping this device's own keys. */
+  function withLocalKeys(shared) {
+    const merged = sanitize(shared);
+    for (const k of LOCAL_ONLY) merged[k] = settings[k];
+    return merged;
+  }
+
+  function queueSyncPush() {
+    if (!syncStorage || !settings.syncWithVivaldi) return;
+    clearTimeout(syncPushTimer);
+    syncPushTimer = setTimeout(syncPush, 2000);
+  }
+
+  function syncPush() {
+    syncPushTimer = 0;
+    if (!syncStorage || !settings.syncWithVivaldi) return;
+    const item = { savedAt: getSavedAt() || Date.now(), settings: portable(settings) };
+    try {
+      syncStorage.set({ [SYNC_KEY]: JSON.stringify(item) }, () => {
+        const err = window.chrome && chrome.runtime && chrome.runtime.lastError;
+        syncState.error = err ? String(err.message || err) : '';
+        if (!err) syncState.pushedAt = item.savedAt;
+        log('sync', err ? `push failed: ${syncState.error}` : 'pushed to Vivaldi Sync');
+      });
+    } catch (err) { syncState.error = String(err && err.message || err); }
+  }
+
+  /** Compare with the synced copy: adopt it if newer, push ours if newer. */
+  function syncPull(source) {
+    if (!syncStorage || !settings.syncWithVivaldi) return;
+    try {
+      syncStorage.get(SYNC_KEY, res => syncReceive(res && res[SYNC_KEY], source, true));
+    } catch (err) { syncState.error = String(err && err.message || err); }
+  }
+
+  function syncReceive(raw, source, mayPush) {
+    if (!settings.syncWithVivaldi) return;
+    let item = null;
+    try { item = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (err) { item = null; }
+    const local = getSavedAt();
+    if (!item || typeof item !== 'object' || !item.settings || typeof item.settings !== 'object') {
+      // Nothing synced yet: share ours – but only if this device ever changed something.
+      if (mayPush && local) syncPush();
+      return;
+    }
+    const remote = Number(item.savedAt) || 0;
+    if (remote > local) {
+      setSavedAt(remote);
+      syncState.adoptedAt = remote;
+      const next = withLocalKeys(item.settings);
+      if (JSON.stringify(next) === JSON.stringify(settings)) return;
+      const before = enabledSignature(settings);
+      settings = next;
+      lastShared = JSON.stringify(portable(next));
+      const json = JSON.stringify(next);
+      try { localStorage.setItem(STORAGE_KEY, json); } catch (err) { /* ignore */ }
+      try { if (chromeStorage) chromeStorage.set({ [STORAGE_KEY]: json }); } catch (err) { /* ignore */ }
+      try { if (channel) channel.postMessage(json); } catch (err) { /* ignore */ }
+      log('sync', 'settings adopted from Vivaldi Sync', source);
+      applyAll(enabledSignature(settings) !== before);
+    } else if (mayPush && local > remote) {
+      syncPush();
+    }
+  }
+
+  /* ── Export / import (a JSON file) ───────────────────────────────────── */
+
+  function exportSettings() {
+    return JSON.stringify({ app: 'smart-autohide', version: VERSION, exportedAt: new Date().toISOString(), settings: portable(settings) }, null, 2);
+  }
+
+  /** Throws on anything that isn't one of our files. */
+  function importSettings(text) {
+    const data = typeof text === 'string' ? JSON.parse(text) : text;
+    if (!data || data.app !== 'smart-autohide' || !data.settings || typeof data.settings !== 'object') throw new Error('not a settings file');
+    update(st => {
+      const next = withLocalKeys(data.settings);
+      for (const k of Object.keys(next)) st[k] = next[k];
+    });
+    log('settings imported', data.version || '');
+  }
+
+  function downloadExport() {
+    const blob = new Blob([exportSettings()], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = h('a', { href: url, download: 'smart-autohide-settings.json', style: 'display:none' });
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
   /** New settings from another window (or storage). */
@@ -715,6 +884,7 @@
     if (JSON.stringify(next) === JSON.stringify(settings)) return;
     const before = enabledSignature(settings);
     settings = next;
+    lastShared = JSON.stringify(portable(next));
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch (err) { /* ignore */ }
     log('settings updated from', source);
     applyAll(enabledSignature(settings) !== before);
@@ -745,7 +915,12 @@
       });
     }
     window.addEventListener('storage', e => { if (e.key === STORAGE_KEY && e.newValue) receiveSettings(e.newValue, 'localStorage'); });
-    window.addEventListener('focus', () => pullSettings('window focus'));
+    window.addEventListener('focus', () => { pullSettings('window focus'); syncPull('window focus'); });
+    if (syncStorage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === 'sync' && changes[SYNC_KEY] && changes[SYNC_KEY].newValue) syncReceive(changes[SYNC_KEY].newValue, 'Vivaldi Sync', false);
+      });
+    }
   }
 
   /** Anything that changes the layout or the generated CSS → needs a rescan. */
@@ -780,6 +955,8 @@
     for (const z of ZONES) if (z.state !== 'idle' && !canUse(z)) closeZone(z, true, 'disabled');
     if (rescan) scan('settings');
     else for (const z of ZONES) updateTile(z);
+    layoutStrips();
+    syncMacButtons();
     refreshUIs();
     queueSettingsSync();
   }
@@ -1333,6 +1510,112 @@
         if (z.state !== 'idle') closeZone(z, true, 'edge unavailable');
       }
     }
+    layoutStrips();
+    syncMacButtons();
+  }
+
+  /*
+   * Overlapping trigger zones.
+   * 1) Where two closed edges' strips overlap (a corner), only the one on top
+   *    reacts: the edge with the shorter "Show after" – or the user's own order.
+   * 2) An open toolbar is never covered by another edge's strip: those strips
+   *    are shortened by the space the open tile takes. Otherwise moving onto
+   *    the open tile's end armed the other edge, which then closed this one,
+   *    whose strip came back and covered the other tile … (flip-flopping).
+   */
+  function zoneOrder() {
+    if (settings.customPriority) return settings.priority.slice();
+    const base = settings.priority;
+    return EDGES.slice().sort((a, b) =>
+      (settings.zones[a].openDelay - settings.zones[b].openDelay) || (base.indexOf(a) - base.indexOf(b)));
+  }
+
+  /** Rank 0 = wins. */
+  function zoneRank(edge) { return zoneOrder().indexOf(edge); }
+
+  function setStyle(el, prop, value) { if (el.style[prop] !== value) el.style[prop] = value; }
+
+  function layoutStrips() {
+    const order = zoneOrder();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const openTiles = ZONES.filter(o => (o.state === 'open' || o.state === 'closing') && o.tileGeom);
+    for (const z of ZONES) {
+      if (!z.strip) continue;
+      setStyle(z.strip, 'zIndex', String(2147483000 + EDGES.length - order.indexOf(z.edge)));
+      const vertical = z.edge === 'left' || z.edge === 'right';
+      let start = 0;   // cut off at the top (vertical strip) / left (horizontal strip)
+      let end = 0;     // cut off at the bottom / right
+      if (z.state === 'idle' || z.state === 'armed') {
+        const size = settings.zones[z.edge].triggerSize;
+        const across = { top: [0, size], bottom: [vh - size, vh], left: [0, size], right: [vw - size, vw] }[z.edge];
+        const len = vertical ? vh : vw;
+        for (const o of openTiles) {
+          if (o === z) continue;
+          const g = o.tileGeom;
+          const [a0, a1] = vertical ? [g.left, g.right] : [g.top, g.bottom];   // tile across the strip
+          if (a1 <= across[0] || a0 >= across[1]) continue;                    // doesn't reach into the strip
+          const [b0, b1] = vertical ? [g.top, g.bottom] : [g.left, g.right];   // tile along the strip
+          if ((b0 + b1) / 2 < len / 2) start = Math.max(start, Math.ceil(b1));
+          else end = Math.max(end, Math.ceil(len - b0));
+        }
+        if (start + end >= len) { start = 0; end = len; }
+      }
+      setStyle(z.strip, vertical ? 'top' : 'left', start ? `${start}px` : '');
+      setStyle(z.strip, vertical ? 'bottom' : 'right', end ? `${end}px` : '');
+      z.strip.classList.toggle('sah-clipped', !!(start || end));
+    }
+  }
+
+  /*
+   * macOS window buttons ("traffic lights"). Since Vivaldi 6.7 they are native
+   * buttons, out of reach for CSS. Vivaldi places them through
+   * vivaldi.windowPrivate.setControlButtonsPosition(windowId, position), which
+   * also knows 'hidden'. We wrap that function: Vivaldi's own calls are
+   * remembered (to restore exactly its position) and, while the top edge is
+   * hidden, turned into 'hidden'. Everywhere else the wrapper is a no-op.
+   */
+  const macButtons = { orig: null, wanted: null, hidden: false };
+
+  function windowId() {
+    return typeof window.vivaldiWindowId === 'number' ? window.vivaldiWindowId : null;
+  }
+
+  function wrapMacButtons() {
+    if (macButtons.orig) return true;
+    let wp = null;
+    try { wp = window.vivaldi && window.vivaldi.windowPrivate; } catch (_) { /* no API */ }
+    if (!wp || typeof wp.setControlButtonsPosition !== 'function') return false;
+    const orig = wp.setControlButtonsPosition;
+    macButtons.orig = (...args) => orig.apply(wp, args);
+    try {
+      wp.setControlButtonsPosition = function (id, position, ...rest) {
+        if (windowId() === null || id === windowId()) {
+          macButtons.wanted = position;
+          if (macButtons.hidden && position !== 'hidden') position = 'hidden';
+        }
+        return orig.call(this, id, position, ...rest);
+      };
+    } catch (_) {
+      // read-only API object: we can still hide/show, but Vivaldi may re-show them on layout changes
+    }
+    return true;
+  }
+
+  function syncMacButtons() {
+    const want = PLATFORM === 'mac' && settings.hideMacButtons && state.active && canUse(zones.top)
+      && (zones.top.state === 'idle' || zones.top.state === 'armed');
+    if (want === macButtons.hidden) return;
+    if (!wrapMacButtons() || windowId() === null) return;
+    macButtons.hidden = want;
+    const position = want ? 'hidden' : (macButtons.wanted || 'native');
+    try {
+      const r = macButtons.orig(windowId(), position);
+      if (r && typeof r.catch === 'function') r.catch(() => {});
+      log('top', 'macOS window buttons', position);
+    } catch (err) {
+      log('top', 'macOS window buttons: Vivaldi refused', String(err && err.message || err));
+    }
   }
 
   /* ════════════════════════════════════════════════════════════════════════
@@ -1343,6 +1626,8 @@
     const attr = `data-sah-${zone.edge}`;
     if (open) HTML.setAttribute(attr, 'open'); else HTML.removeAttribute(attr);
     zone.strip?.classList.toggle('sah-open', open); // debug colours: armed = yellow, open = green
+    layoutStrips();
+    syncMacButtons();
   }
 
   function clearTimer(zone) {
@@ -1608,7 +1893,8 @@
     for (const z of ZONES) {
       if (!canUse(z)) continue;
       const d = edgeDistance(z.edge, e);
-      if (d <= armReach(z) && (!best || d < best.d)) best = { z, d };
+      // Within reach of two edges (a corner): the zone order decides, like on the strips.
+      if (d <= armReach(z) && (!best || zoneRank(z.edge) < zoneRank(best.z.edge))) best = { z, d };
     }
     return best ? best.z : null;
   }
@@ -2023,6 +2309,46 @@
    * name and a one-line summary, expanded all its settings. Starts collapsed;
    * the open/closed state is remembered.
    */
+  /**
+   * Order of the edges where trigger zones overlap. With "choose myself" off it
+   * shows the automatic order (shortest "Show after" first) and can't be edited.
+   */
+  function priorityList(bind) {
+    const list = h('ol', { class: 'sah-priority' });
+    const move = (edge, dir) => update(st => {
+      const p = st.priority;
+      const i = p.indexOf(edge);
+      const j = i + dir;
+      if (j < 0 || j >= p.length) return;
+      [p[i], p[j]] = [p[j], p[i]];
+    });
+    bind(() => {
+      const custom = settings.customPriority;
+      const order = zoneOrder();
+      const focused = list.contains(document.activeElement) ? document.activeElement.getAttribute('data-move') : null;
+      list.classList.toggle('sah-auto', !custom);
+      list.replaceChildren(...order.map((edge, i) => {
+        const arrow = (dir, sym, label) => h('button', {
+          type: 'button', class: 'sah-btn sah-arrow', text: sym, title: t(label), 'aria-label': `${t(`edge_${edge}`)}: ${t(label)}`,
+          'data-move': `${edge}:${dir}`, disabled: !custom || (dir < 0 ? i === 0 : i === order.length - 1),
+          onclick: () => move(edge, dir),
+        });
+        return h('li', { 'data-edge': edge },
+          h('span', { class: 'sah-priority-name', text: t(`edge_${edge}`) }),
+          custom ? null : h('small', { class: 'sah-hint', text: `${settings.zones[edge].openDelay} ms` }),
+          arrow(-1, '\u25b2', 'moveUp'),
+          arrow(1, '\u25bc', 'moveDown'));
+      }));
+      // Keep the keyboard focus on the moved edge's arrow (or its other arrow at the end of the list).
+      if (focused) {
+        const [edge] = focused.split(':');
+        const btn = list.querySelector(`[data-move="${focused}"]:not([disabled])`) || list.querySelector(`li[data-edge="${edge}"] .sah-arrow:not([disabled])`);
+        if (btn) btn.focus();
+      }
+    });
+    return list;
+  }
+
   function zoneCard(edge, bind) {
     const z = () => settings.zones[edge];
     const setZ = (key, v) => update(s => { s.zones[edge][key] = v; });
@@ -2089,6 +2415,28 @@
       checkboxRow(t('requireModifier'), () => settings.requireModifier, setKey('requireModifier'), bind),
       h('small', { class: 'sah-hint sah-block', text: t('requireModifierHint') }));
     bind(() => { requireRow.hidden = settings.instantModifier === 'none'; });
+    // macOS only: the native window buttons.
+    const macButtonsRow = h('div', { class: 'sah-mac-only' },
+      checkboxRow(t('hideMacButtons'), () => settings.hideMacButtons, setKey('hideMacButtons'), bind),
+      h('small', { class: 'sah-hint sah-block sah-check-hint', text: t('hideMacButtonsHint') }));
+    bind(() => { macButtonsRow.hidden = PLATFORM !== 'mac'; });
+    // Sync & backup.
+    const syncRow = h('div', { class: 'sah-sync' },
+      checkboxRow(t('syncWithVivaldi'), () => settings.syncWithVivaldi, v => { update(st => { st.syncWithVivaldi = v; }); if (v) syncPull('switched on'); }, bind),
+      h('small', { class: 'sah-hint sah-block sah-check-hint', text: t('syncHint') }));
+    bind(() => { syncRow.hidden = !syncStorage; });   // no chrome.storage.sync → nothing to offer
+    const backupMsg = h('p', { class: 'sah-hint-line sah-backup-msg', 'aria-live': 'polite' });
+    const say = (text, bad) => { backupMsg.textContent = text; backupMsg.classList.toggle('sah-bad', !!bad); };
+    const exportBtn = h('button', { type: 'button', class: 'sah-btn', text: t('exportBtn'),
+      onclick: () => { try { downloadExport(); say(t('exported')); } catch (err) { say(String(err && err.message || err), true); } } });
+    const importInput = h('input', { type: 'file', accept: '.json,application/json', hidden: true, class: 'sah-import-file' });
+    importInput.addEventListener('change', () => {
+      const file = importInput.files && importInput.files[0];
+      importInput.value = '';
+      if (!file) return;
+      file.text().then(text => { importSettings(text); say(t('imported')); }).catch(() => say(t('importFailed'), true));
+    });
+    const importBtn = h('button', { type: 'button', class: 'sah-btn', text: t('importBtn'), onclick: () => importInput.click() });
     const rescanBtn = h('button', { type: 'button', class: 'sah-btn', text: t('rescan'), onclick: () => scan('button') });
     // Destructive → red, and it needs a second click within 4 s.
     const resetBtn = h('button', { type: 'button', class: 'sah-btn sah-btn-danger', text: t('reset') });
@@ -2121,13 +2469,23 @@
           .map(key => checkboxRow(t(key), () => settings[key], setKey(key), bind)),
         keyRow(t('instantModifier'), t('instantModifierHint'), () => settings.instantModifier, setKey('instantModifier'), bind),
         requireRow,
-        rangeRow(t('staleHoverMs'), 'ms', LIMITS.stale, parseDuration, () => settings.staleHoverMs, setKey('staleHoverMs'), bind, t('staleHoverHint'))),
+        rangeRow(t('staleHoverMs'), 'ms', LIMITS.stale, parseDuration, () => settings.staleHoverMs, setKey('staleHoverMs'), bind, t('staleHoverHint')),
+        macButtonsRow,
+        h('h4', { class: 'sah-subhead', text: t('priorityHead') }),
+        checkboxRow(t('customPriority'), () => settings.customPriority, setKey('customPriority'), bind),
+        h('small', { class: 'sah-hint sah-block sah-check-hint', text: t('priorityHint') }),
+        priorityList(bind)),
       h('div', { class: 'sah-group' },
         h('h3', { text: t('appearance') }),
         checkboxRow(t('lookPerEdge'), () => settings.lookPerEdge, setLookPerEdge, bind),
         h('p', { class: 'sah-hint-line', text: t('lookPerEdgeHint') }),
         perEdgeNote,
         globalLook),
+      h('div', { class: 'sah-group' },
+        h('h3', { text: t('syncBackup') }),
+        syncRow,
+        h('div', { class: 'sah-row sah-actions' }, exportBtn, importBtn, importInput),
+        backupMsg),
       h('div', { class: 'sah-group' },
         h('h3', { text: t('troubleshooting') }),
         checkboxRow(t('debug'), () => settings.debug, setKey('debug'), bind),
@@ -2213,6 +2571,8 @@
    * 11. INIT & PUBLIC API
    * ════════════════════════════════════════════════════════════════════════ */
 
+  try { wrapMacButtons(); } catch (_) { /* never break Vivaldi */ }
+
   let initTries = 0;
 
   function init() {
@@ -2227,11 +2587,13 @@
       dynStyle = h('style', { id: 'sah-dynamic' });
       document.head.appendChild(dynStyle);
       settings = loadSettings();
+      lastShared = JSON.stringify(portable(settings));
       wireSettingsSync();
       wireGlobalEvents();
       wireObservers();
       applyAll(true);
       pullSettings('startup');
+      syncPull('startup');
       followUpScans('startup');
       console.info(`[SmartAutoHide] v${VERSION} running. Settings: Vivaldi Settings → Appearance, or right-click a screen edge.`);
     } catch (err) {
@@ -2254,6 +2616,10 @@
       merge(s, patch);
     }),
     debug: (on = true) => update(s => { s.debug = !!on; }),
+    /** JSON of the shareable settings (same as "Export to file"). */
+    exportSettings,
+    /** Takes what exportSettings() returned. */
+    importSettings,
     rescan: () => scan('manual'),
     status,
     /** Everything needed for a bug report:  copy(SmartAutoHide.report())  in the UI console. */
@@ -2268,6 +2634,7 @@
       colors: colorReport(),
       layout: layoutReport(),
       settings,
+      sync: { available: !!syncStorage, savedAt: getSavedAt(), ...syncState },
       trace,
     }, null, 1),
   });
