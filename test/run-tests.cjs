@@ -366,7 +366,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.0' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.1' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 
@@ -647,6 +647,19 @@ async function freshPage() {
     await page.evaluate(() => document.getElementById('page').focus());
     await page.mouse.move(900, 450); await sleep(700);
   });
+  await test('address-bar suggestions appear ABOVE the bookmarks bar', async () => {
+    await page.mouse.move(800, 1); await sleep(400);
+    await page.click('#url');
+    await page.evaluate(() => { document.getElementById('suggestions').hidden = false; });
+    const r = await page.evaluate(() => {
+      const bb = document.querySelector('.bookmark-bar').getBoundingClientRect();
+      const el = document.elementFromPoint(400, bb.top + bb.height / 2);
+      return el.id || el.className;
+    });
+    await page.evaluate(() => { document.getElementById('suggestions').hidden = true; document.getElementById('page').focus(); });
+    assert(r === 'suggestions', 'covered by: ' + r);
+    await page.mouse.move(800, 600); await sleep(700);
+  });
   await test('...but a real click into the page still closes it', async () => {
     await page.mouse.move(1, 450); await sleep(550);
     await page.mouse.move(700, 450); await sleep(50);
@@ -654,6 +667,18 @@ async function freshPage() {
     await page.evaluate(() => document.getElementById('page').focus());
     await sleep(50);
     assert((await attr('data-sah-left')) === null, 'still open after clicking into the page');
+  });
+  await test('a panel Vivaldi opens by itself (e.g. downloads) is shown for a moment', async () => {
+    await page.evaluate(() => { document.querySelector('.panel-group').style.display = 'none'; });
+    await sleep(500);                                               // panel closed, edge hidden
+    assert((await attr('data-sah-right')) === null, 'precondition');
+    await page.evaluate(() => { document.querySelector('.panel-group').style.display = ''; });   // download starts
+    await sleep(300);
+    assert((await attr('data-sah-right')) === 'open', 'panel was not shown');
+    await sleep(2500);
+    assert((await attr('data-sah-right')) === 'open', 'closed too early');
+    await sleep(2500);
+    assert((await attr('data-sah-right')) === null, 'did not close again');
   });
   await test('the page reaches the window edge where Vivaldi leaves a margin (auto-hidden edge)', async () => {
     const r = await page.evaluate(() => {

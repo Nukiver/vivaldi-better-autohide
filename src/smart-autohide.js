@@ -1,6 +1,6 @@
 /*!
- * Smart Auto-Hide for Vivaldi  –  v0.8.0
- * https://github.com/Nukiver/vivaldi-smart-autohide
+ * Smart Auto-Hide for Vivaldi  –  v0.8.1
+ * https://github.com/YOUR-GITHUB-USER/vivaldi-smart-autohide
  * MIT License
  *
  * Replaces Vivaldi's built-in "UI Auto-hide" with
@@ -49,7 +49,7 @@
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.0';
+  const VERSION = '0.8.1';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
   const EDGES = ['top', 'left', 'right', 'bottom'];
   // 'meta' = Command on macOS, Super on Linux (not offered on Windows: the Windows key opens the Start menu).
@@ -98,7 +98,8 @@
     NC_HOLD_FALLBACK_MS: 10000,    // max. hold on a window-drag area if the anti-stuck timeout is off
     FRAME_GRACE_MS: 500,           // normal window: pointer on the resize border – wait before closing
     FRAME_EDGE_HOLD_MS: 1500,
-    ENTRY_SLACK_PX: 8,             // entering the window this close to a trigger zone counts as touching the edge      // normal window: bar opened from the resize border stays this long without events
+    ENTRY_SLACK_PX: 8,
+    PANEL_NOTIFY_MS: 4000,         // a panel Vivaldi opened by itself stays visible this long             // entering the window this close to a trigger zone counts as touching the edge      // normal window: bar opened from the resize border stays this long without events
     TRACE_SIZE: 200,               // entries kept for SmartAutoHide.report()
   };
 
@@ -1112,6 +1113,9 @@
         const cs = cornerStyle(z.edge, idx, z.items.length, z.radii);
         it.cornerDecl = cs.decl;
         it.cornerValues = cs.corners;
+        // Popups open INWARD (address-bar suggestions reach down over the bookmarks bar),
+        // so the bar closest to the window edge must be painted on top of the ones further in.
+        it.z = 2147482000 + (z.items.length - 1 - idx);
         it.el.setAttribute('data-sah-zone', z.edge);
         it.el.setAttribute('data-sah-id', it.sid);
         tagged.add(it.el);
@@ -1208,6 +1212,19 @@
     }
     if (changed) queueScan('bar size changed');
   });
+
+  /**
+   * A side bar got much wider while its edge is hidden = Vivaldi opened a panel by itself
+   * (a download started, Ctrl+J, a panel shortcut …). Show the edge for a few seconds so
+   * you see it, like a notification; moving the mouse onto it switches to normal behaviour.
+   */
+  function maybeAnnouncePanel(el, grewBy) {
+    if (grewBy < 40) return;
+    const zone = ZONES.find(z => (z.edge === 'left' || z.edge === 'right') && z.els.includes(el));
+    if (!zone || zone.state !== 'idle' || !canUse(zone)) return;
+    openZone(zone, 'a panel opened');
+    hold(zone, 'notify', TIMING.PANEL_NOTIFY_MS);
+  }
 
   function observeBars(elements) {
     const next = new Set(elements);
@@ -1677,6 +1694,7 @@
       const to = zoneOf(e.relatedTarget);
       if (to === from) return;                                   // still inside the same bar
       from.pointerInside = false;
+      if (from.holdReason === 'notify') { from.holdUntil = 0; from.holdReason = ''; }
       if (e.buttons) { hold(from, 'drag', TIMING.DRAG_HOLD_MS); return; }
       if (!e.relatedTarget) {
         // "Left the document" in the middle of the window = the pointer is on a window-drag
@@ -2183,10 +2201,36 @@
       browserClasses: browserEl ? browserEl.className : null,
       status: status(),
       colors: colorReport(),
+      layout: layoutReport(),
       settings,
       trace,
     }, null, 1),
   });
+
+  /** Where bars, tiles and their big inner parts really are – to fix size/clipping problems. */
+  function layoutReport() {
+    const r = el => { const b = el.getBoundingClientRect(); return [b.left, b.top, b.width, b.height].map(Math.round).join(','); };
+    const desc = el => el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.classList.length ? '.' + [...el.classList].slice(0, 3).join('.') : '');
+    const out = { viewport: [window.innerWidth, window.innerHeight], edges: {} };
+    for (const z of ZONES) {
+      if (!z.items.length) continue;
+      out.edges[z.edge] = {
+        state: z.state,
+        tile: z.tile ? r(z.tile) : null,
+        target: z.tileGeom ? [z.tileGeom.left, z.tileGeom.top, z.tileGeom.width, z.tileGeom.height].map(Math.round).join(',') : null,
+        bars: z.items.map(it => {
+          const cs = getComputedStyle(it.el);
+          // the deepest big descendants – shows which part sticks out of the bar
+          const parts = [...it.el.querySelectorAll('*')].filter(d => {
+            const b = d.getBoundingClientRect();
+            return b.height > 40 && b.width > 40;
+          }).slice(0, 25).map(d => `${desc(d)} ${r(d)} ${getComputedStyle(d).height}/${d.style.height || '-'}`);
+          return { bar: desc(it.el), rect: r(it.el), cssHeight: cs.height, inlineHeight: it.el.style.height || null, parts };
+        }),
+      };
+    }
+    return out;
+  }
 
   /** Theme variables and the colour chosen per edge – to fix colour mismatches. */
   function colorReport() {

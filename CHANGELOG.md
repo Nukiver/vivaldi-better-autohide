@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.1 – unreleased
+
+- Fix: address-bar suggestions appeared UNDER the bookmarks bar. Within an edge, the bar
+  closest to the window edge is now painted on top, because popups open inward.
+- New: when Vivaldi opens a side panel by itself while its edge is hidden (e.g. the
+  Downloads panel when a download starts), the edge is shown for 4 s. Moving the mouse
+  onto it switches to normal behaviour.
+- `SmartAutoHide.report()` now includes a `layout` section (bars, tiles and their big
+  inner parts), to track down clipping problems like cut-off panel buttons.
+- CI: PSScriptAnalyzer step fixed (it takes one file per call).
+
 ## 0.8.0 – unreleased
 
 - Linux and macOS support:

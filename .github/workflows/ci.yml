@@ -51,4 +51,8 @@ jobs:
         shell: pwsh
         run: |
           Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
-          Invoke-ScriptAnalyzer -Path install/install.ps1, test/installer-test.ps1 -Severity Error -EnableExit
+          # -Path takes ONE file, so analyse each and fail if any error was found.
+          $issues = @('install/install.ps1', 'test/installer-test.ps1') |
+            ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Severity Error }
+          $issues | Format-Table -AutoSize
+          if ($issues) { exit 1 }
