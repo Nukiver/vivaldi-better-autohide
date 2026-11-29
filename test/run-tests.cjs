@@ -366,7 +366,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.4' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.5' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 
@@ -453,7 +453,9 @@ async function freshPage() {
     await page.mouse.move(1, 450); await sleep(550);
     assert((await attr('data-sah-left')) === 'open', 'precondition');
     await page.mouse.move(100, 200); await page.mouse.move(100, 1);  // up along the tab bar to the top edge
-    await sleep(220);   // top opens after 150 ms; the left bar's own close delay (350 ms) has NOT run out yet
+    await sleep(250);
+    assert((await attr('data-sah-top')) === null, 'hand-over delay ignored: top opened at once');
+    await sleep(300);   // 150 ms + 300 ms hand-over; the left bar's close delay (350 ms) has NOT stopped it
     assert((await attr('data-sah-top')) === 'open' && (await attr('data-sah-left')) === null,
       `top ${await attr('data-sah-top')}, left ${await attr('data-sah-left')}`);
     await page.mouse.move(800, 600); await sleep(700);
@@ -921,10 +923,38 @@ async function freshPage() {
     const clip = await page.evaluate(() => document.querySelector('.sah-strip[data-edge="left"]').style.top);
     assert(clip === `${Math.ceil(tile.b)}px`, `left zone should start below the tile (${tile.b}): ${clip}`);
     await page.mouse.move(10, 600);                                 // below the tile the left zone still works
-    await sleep(600);
+    await sleep(900);                                               // 400 ms + 300 ms hand-over
     assert((await attr('data-sah-left')) === 'open', 'left zone below the top bar broken');
     await page.mouse.move(800, 450);
     await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-left'), null, { timeout: 3000 });
+    await sleep(500);
+  });
+  await test('video bug: a gap between two bars of the open tile belongs to the toolbar, not the page', async () => {
+    await page.mouse.move(800, 1);
+    await sleep(400);
+    const r = await page.evaluate(() => {
+      const t = document.querySelector('.sah-tile[data-sah-tile="top"]').getBoundingClientRect();
+      const bb = document.querySelector('.bookmark-bar').getBoundingClientRect();
+      const y = Math.floor((bb.bottom + t.bottom) / 2);             // tile area below the last bar: no bar there
+      const el = document.elementFromPoint(400, y);
+      return { y, hit: el.className };
+    });
+    assert(r.hit.includes('sah-tile'), 'the page shows through the tile: ' + JSON.stringify(r));
+    await page.mouse.move(400, r.y, { steps: 3 });
+    await sleep(800);
+    assert((await attr('data-sah-top')) === 'open', 'top closed while the mouse was on its tile');
+  });
+  await test('video bug: coming back from the page onto the open top bar does not arm a side edge', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { left: { triggerSize: 30 } } }));
+    await page.mouse.move(15, 20);                                  // on the open top bar, inside the left reach
+    await page.evaluate(() => document.querySelector('.mainbar').dispatchEvent(       // as Vivaldi reports it: no relatedTarget
+      new PointerEvent('pointerover', { bubbles: true, clientX: 15, clientY: 20, relatedTarget: null })));
+    await sleep(900);
+    const r = { top: await attr('data-sah-top'), left: await attr('data-sah-left'), armed: (await status()).edges.left.state };
+    assert(r.top === 'open' && r.left === null && r.armed !== 'armed', JSON.stringify(r));
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { left: { triggerSize: 6 } } }));
+    await page.mouse.move(800, 450);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-top'), null, { timeout: 3000 });
     await sleep(500);
   });
   await test('an open side bar is not covered by a tall top zone; zones are whole again when closed', async () => {

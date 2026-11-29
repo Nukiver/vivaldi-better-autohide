@@ -1,5 +1,5 @@
 /*!
- * Smart Auto-Hide for Vivaldi  –  v0.8.4
+ * Smart Auto-Hide for Vivaldi  –  v0.8.5
  * https://github.com/YOUR-GITHUB-USER/vivaldi-smart-autohide
  * MIT License
  *
@@ -49,7 +49,7 @@
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.4';
+  const VERSION = '0.8.5';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
   const SYNC_KEY = 'smartAutoHide.sync.v1';            // copy in chrome.storage.sync (Vivaldi Sync)
   const SAVED_AT_KEY = 'smartAutoHide.savedAt.v1';     // when settings were last changed on THIS device
@@ -124,6 +124,7 @@
     anim:    { min: 0, sliderMax: 600,  step: 10, hardMax: 10000 },   // ms
     opacity: { min: 10, sliderMax: 100, step: 5,  hardMax: 100 },     // %
     stale:   { min: 0, sliderMax: 20000, step: 500, hardMax: 3600000 }, // ms (0 = off)
+    handoff: { min: 0, sliderMax: 1000, step: 50, hardMax: 10000 },   // ms
     blur:    { min: 0, sliderMax: 40, step: 1, hardMax: 200 },        // px
     gap:     { min: 0, sliderMax: 24, step: 1, hardMax: 200 },        // px
     radius:  { min: 0, sliderMax: 24, step: 1, hardMax: 200 },        // px
@@ -159,6 +160,7 @@
     openOnEdgeExit: false,   // leaving the window over an edge (resize border, macOS menu bar) opens that edge
     customPriority: false,   // overlapping trigger zones: false = shortest "Show after" wins, true = `priority`
     priority: ['top', 'right', 'left', 'bottom'],   // own order (also the tie-breaker for the delay rule)
+    handoffMs: 300,          // after leaving/closing a bar, another edge's open delay starts this much later
     hideMacButtons: true,    // macOS: hide the native window buttons while the top edge is hidden
     syncWithVivaldi: true,   // share the settings between devices through Vivaldi Sync (per device)
     instantModifier: 'none',
@@ -245,6 +247,8 @@
       customPriority: 'Choose myself which edge wins where trigger zones overlap',
       priorityHint: 'Where two trigger zones overlap (in a corner), only one edge reacts. Off: the edge with the shorter \u201cShow after\u201d wins (on a tie: top, right, left, bottom); the list shows the resulting order. On: the order of the list, change it with the arrows. An open toolbar is never covered by another edge\u2019s trigger zone.',
       moveUp: 'Move up', moveDown: 'Move down',
+      handoffMs: 'Hand-over delay',
+      handoffHint: 'Coming straight from an open toolbar (or one that just closed), another edge waits this much longer than its \u201cShow after\u201d. Stops toolbars from swapping instantly when you leave one at a corner.',
       hideMacButtons: 'Hide the macOS window buttons (close, minimize, full screen) together with the top toolbar',
       hideMacButtonsHint: 'Uses Vivaldi\u2019s own switch for these buttons. They come back whenever the top toolbar is shown.',
       close: 'Close',
@@ -322,6 +326,8 @@
       customPriority: 'Selbst festlegen, welche Kante gewinnt, wo sich Ausl\u00f6sezonen \u00fcberlappen',
       priorityHint: 'Wo sich zwei Ausl\u00f6sezonen \u00fcberlappen (in einer Ecke), reagiert nur eine Kante. Aus: Die Kante mit dem k\u00fcrzeren \u201eEinblenden nach\u201c gewinnt (bei Gleichstand: oben, rechts, links, unten); die Liste zeigt die sich ergebende Reihenfolge. An: die Reihenfolge der Liste, \u00e4nderbar mit den Pfeilen. Eine offene Leiste wird nie von der Ausl\u00f6sezone einer anderen Kante verdeckt.',
       moveUp: 'Nach oben', moveDown: 'Nach unten',
+      handoffMs: '\u00dcbergabe-Verz\u00f6gerung',
+      handoffHint: 'Kommt die Maus direkt von einer offenen (oder gerade geschlossenen) Leiste, wartet eine andere Kante so viel l\u00e4nger als ihr \u201eEinblenden nach\u201c. Verhindert, dass beim Verlassen einer Leiste an einer Ecke sofort die n\u00e4chste aufspringt.',
       hideMacButtons: 'macOS-Fensterkn\u00f6pfe (Schlie\u00dfen, Minimieren, Vollbild) zusammen mit der oberen Leiste ausblenden',
       hideMacButtonsHint: 'Nutzt Vivaldis eigenen Schalter f\u00fcr diese Kn\u00f6pfe. Sie erscheinen wieder, sobald die obere Leiste eingeblendet wird.',
       close: 'Schließen',
@@ -393,6 +399,7 @@
     lastStayReason: '',
     pointerInside: false, // the mouse is on this edge's bars/strip (per our own events)
     pointerAt: 0,         // last mouse activity there
+    closedAt: 0,          // when this edge last closed (hand-over grace for the other edges)
     passTimer: 0,         // click-through: the strip has stepped aside until this timer fires
   }]));
   const ZONES = EDGES.map(e => zones[e]);
@@ -440,6 +447,7 @@
     const el = node && (node.nodeType === 1 ? node : node.parentElement);
     if (!el || !el.closest) return null;
     if (el.classList.contains('sah-strip')) return zones[el.getAttribute('data-edge')]; // a trigger strip is part of its edge
+    if (el.classList.contains('sah-tile')) return zones[el.getAttribute('data-sah-tile')] || null; // gaps between the bars of a tile
     const bar = el.closest('[data-sah-zone]');
     return bar ? zones[bar.getAttribute('data-sah-zone')] : null;
   }
@@ -688,6 +696,7 @@
     s.lookPerEdge = typeof raw.lookPerEdge === 'boolean' ? raw.lookPerEdge : DEFAULTS.lookPerEdge;
 
     s.staleHoverMs = clampNumber(raw.staleHoverMs, LIMITS.stale, DEFAULTS.staleHoverMs);
+    s.handoffMs = clampNumber(raw.handoffMs, LIMITS.handoff, DEFAULTS.handoffMs);
     for (const e of EDGES) {
       const rz = (raw.zones && raw.zones[e]) || {};
       const dz = DEFAULTS.zones[e];
@@ -1643,7 +1652,8 @@
     if (settings.requireModifier && settings.instantModifier !== 'none' && !(e && modifierHeld(e))) return;
     if (e && modifierHeld(e)) { openZone(zone, 'modifier'); return; }
     if (zone.state === 'armed') return;
-    const delay = settings.zones[zone.edge].openDelay;
+    const handoff = handoffDelay(zone);
+    const delay = settings.zones[zone.edge].openDelay + handoff;
     if (delay <= 0) { openZone(zone, 'no delay'); return; }
     zone.state = 'armed';
     zone.strip?.classList.add('sah-armed');
@@ -1652,7 +1662,27 @@
       if (zone.state === 'armed') openZone(zone, `rested ${delay}ms`);
     }, delay);
     startWatchdog();
-    log(zone.edge, 'armed', `${delay}ms`);
+    log(zone.edge, 'armed', `${delay}ms`, handoff ? `(incl. ${handoff}ms hand-over from another edge)` : '');
+  }
+
+  /**
+   * Moving from an open bar straight into another edge's trigger zone (e.g. off
+   * the left end of the bottom bar) must not swap bars instantly: the other
+   * edge waits "Hand-over delay" (handoffMs) longer than usual. Resting there
+   * still opens the other edge.
+   */
+  function handoffDelay(zone) {
+    const now = Date.now();
+    let extra = 0;
+    for (const o of ZONES) {
+      if (o === zone) continue;
+      if (o.state === 'open' || o.state === 'closing') {
+        extra = Math.max(extra, settings.handoffMs);
+      } else if (o.closedAt && now - o.closedAt < settings.handoffMs) {
+        extra = Math.max(extra, settings.handoffMs - (now - o.closedAt));   // it closed just now
+      }
+    }
+    return extra;
   }
 
   /** Mouse left the strip before the delay ran out → it was just passing by. */
@@ -1729,7 +1759,7 @@
     if (force && !noCooldown) zone.suppressUntil = Date.now() + TIMING.FORCED_CLOSE_COOLDOWN_MS;
     if (zone.staleSuspected) { zone.requireMove = true; zone.staleSuspected = false; }
     zone.lastStayReason = '';
-    if (wasOpen) log(zone.edge, 'closed', why);
+    if (wasOpen) { zone.closedAt = Date.now(); log(zone.edge, 'closed', why); }
   }
 
   function closeAll(force, why) {
@@ -2063,7 +2093,9 @@
       // Coming INTO the window from outside (another monitor, the desktop, a resize border):
       // close to an edge that counts as touching it – the strip itself may lie inside the
       // operating system's resize border and never see the mouse. Moving on inward cancels.
-      if (!e.relatedTarget && !e.buttons) {
+      // Careful: coming back from the web page (another process) ALSO arrives without relatedTarget –
+      // landing on an open bar that way is the user moving on that bar, not entering the window.
+      if (!e.relatedTarget && !e.buttons && !(zone && zone.state !== 'idle')) {
         const near = nearestEdgeWithin(e);
         if (near && near.state === 'idle') { arm(near, e); if (near.state === 'armed') log(near.edge, 'mouse entered the window at this edge'); }
       }
@@ -2474,7 +2506,8 @@
         h('h4', { class: 'sah-subhead', text: t('priorityHead') }),
         checkboxRow(t('customPriority'), () => settings.customPriority, setKey('customPriority'), bind),
         h('small', { class: 'sah-hint sah-block sah-check-hint', text: t('priorityHint') }),
-        priorityList(bind)),
+        priorityList(bind),
+        rangeRow(t('handoffMs'), 'ms', LIMITS.handoff, parseDuration, () => settings.handoffMs, setKey('handoffMs'), bind, t('handoffHint'))),
       h('div', { class: 'sah-group' },
         h('h3', { text: t('appearance') }),
         checkboxRow(t('lookPerEdge'), () => settings.lookPerEdge, setLookPerEdge, bind),

@@ -83,6 +83,15 @@ html[data-sah-active][data-sah-right="open"]  :is([data-sah-zone="right"], .sah-
   transform: none !important;
 }
 
+/*
+ * An open tile catches the mouse: the thin gaps between its bars (e.g. between
+ * address bar and bookmarks bar) belong to the toolbar, not to the page below.
+ */
+html[data-sah-top="open"]    .sah-tile[data-sah-tile="top"],
+html[data-sah-bottom="open"] .sah-tile[data-sah-tile="bottom"],
+html[data-sah-left="open"]   .sah-tile[data-sah-tile="left"],
+html[data-sah-right="open"]  .sah-tile[data-sah-tile="right"] { pointer-events: auto !important; }
+
 /* Used internally while measuring / re-layouting – must stay last. */
 html[data-sah-active][data-sah-measuring] :is([data-sah-zone], .sah-tile) { transform: none !important; }
 html[data-sah-notransition] :is([data-sah-zone], .sah-tile) { transition: none !important; }

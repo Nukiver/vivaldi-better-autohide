@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.5 – unreleased
+
+- Fix: on an open top bar, the thin gap between address bar and bookmarks bar (and the
+  tile's padding) belonged to the web page underneath. Resting there closed the bar. An
+  open tile now catches the mouse, so its gaps count as the toolbar.
+- Fix: moving from that gap (the page) back onto the open bar arrived without a "coming
+  from" element, so the mod treated it as entering the window from outside. Near the left
+  edge, that armed the left bar, which then took over. Landing on an open bar no longer
+  counts as entering the window. The debug view couldn't show this, because no trigger zone
+  was involved.
+- New: *Hand-over delay* (default 300 ms, under Overlapping trigger zones). Coming straight
+  from an open toolbar, or one that just closed, another edge waits this much longer than its
+  "Show after", so leaving a bar at a corner doesn't swap bars instantly.
+- Docs: shorter README with a table of contents. All installer options, FAQ,
+  troubleshooting and limitations moved to `docs/DETAILS.md`.
+
 ## 0.8.4 – unreleased
 
 - Fix: overlapping trigger zones. An open toolbar is no longer covered by another edge's
