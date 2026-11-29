@@ -38,8 +38,9 @@ run_layout() {
   "$SH" "$INSTALL" --quiet --path "$base"
   "$SH" "$INSTALL" --quiet --path "$base"            # twice: must stay idempotent
   check "files copied"               "[ -f '$dir/smart-autohide.js' ] && [ -f '$dir/smart-autohide.css' ] && [ -f '$dir/smart-autohide.config.js' ]"
-  check "exactly three lines added"  "[ \$(grep -c 'smart-autohide -->' '$dir/window.html') -eq 3 ]"
-  check "CSS in <head>, scripts in <body>" "awk '/<\\/head>/{h=NR} /smart-autohide.css/{c=NR} /<body>/{b=NR} /smart-autohide.js\"/{j=NR} END{exit !(c<h && j>b)}' '$dir/window.html'"
+  check "exactly two lines added"    "[ \$(grep -c 'smart-autohide -->' '$dir/window.html') -eq 2 ]"
+  check "only <script> lines in <body> (Modding Vivaldi guide)" "! grep -q 'smart-autohide.css' '$dir/window.html' && awk '/<body>/{b=NR} /smart-autohide.js\"/{j=NR} END{exit !(j>b)}' '$dir/window.html'"
+  check "stylesheet copied next to the script" "[ -f '$dir/smart-autohide.css' ]"
   check "config loads before the mod" "awk '/smart-autohide.config.js/{c=NR} /smart-autohide.js\"/{j=NR} END{exit !(c<j)}' '$dir/window.html'"
   check "backup of the original"    "cmp -s '$dir/window.html.sah-backup' '$WORK/original.html'"
   check "settings page on by default" "grep -q 'settingsPage: true' '$dir/smart-autohide.config.js'"
@@ -49,7 +50,12 @@ run_layout() {
   cp -R "$ROOT/src" "$WORK/src" 2>/dev/null || true
   "$SH" "$WORK/noexec/install-without-settings-page.sh" --quiet --path "$base"
   check "--no-settings-page (wrapper, no executable bit)" "grep -q 'settingsPage: false' '$dir/smart-autohide.config.js'"
-  check "still three lines"          "[ \$(grep -c 'smart-autohide -->' '$dir/window.html') -eq 3 ]"
+  check "still two lines"            "[ \$(grep -c 'smart-autohide -->' '$dir/window.html') -eq 2 ]"
+
+  # Upgrade from 0.8.7 or older: their <link> line in <head> is removed.
+  awk '{ if (index($0, "</head>")) print "  <link rel=\"stylesheet\" href=\"smart-autohide.css\" /> <!-- smart-autohide -->"; print }' "$dir/window.html" > "$WORK/old.html" && cat "$WORK/old.html" > "$dir/window.html"
+  "$SH" "$INSTALL" --quiet --path "$base"
+  check "upgrade removes the old <head> line" "! grep -q 'smart-autohide.css' '$dir/window.html' && [ \$(grep -c 'smart-autohide -->' '$dir/window.html') -eq 2 ]"
 
   "$SH" "$INSTALL" --quiet --uninstall --path "$base"
   check "uninstall restores the original" "cmp -s '$dir/window.html' '$WORK/original.html'"
@@ -65,7 +71,7 @@ ONE="$WORK/one/opt/vivaldi/resources/vivaldi"
 mkdir -p "$ONE" && printf '<html><head><meta charset="utf-8"></head><body><div id="app"></div></body></html>\n' > "$ONE/window.html"
 "$SH" "$INSTALL" --quiet --path "$WORK/one/opt/vivaldi"
 "$SH" "$INSTALL" --quiet --path "$WORK/one/opt/vivaldi"
-check "still three injected lines"       "[ \$(grep -c 'smart-autohide -->' '$ONE/window.html') -eq 3 ]"
+check "still two injected lines"         "[ \$(grep -c 'smart-autohide -->' '$ONE/window.html') -eq 2 ]"
 check "Vivaldi's own markup survives"    "grep -q '<meta charset' '$ONE/window.html' && grep -q '<div id=\"app\">' '$ONE/window.html' && grep -q '<html><head>' '$ONE/window.html'"
 "$SH" "$INSTALL" --quiet --uninstall --path "$WORK/one/opt/vivaldi"
 check "uninstall keeps Vivaldi's markup" "grep -q '<div id=\"app\">' '$ONE/window.html' && ! grep -q smart-autohide '$ONE/window.html'"

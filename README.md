@@ -71,8 +71,12 @@ More options are in the [details](docs/DETAILS.md#all-installer-options).
 
 ## Good to know
 
-- This is an **unofficial mod**: a Vivaldi update can break it. The installer keeps
-  a backup, and uninstalling restores the original.
+- This is an **unofficial mod**: a Vivaldi update can break it. It follows Vivaldi's
+  [Modding Vivaldi](https://forum.vivaldi.net/topic/10549/modding-vivaldi) guide:
+  only `window.html` gets two `<script>` lines (backup included), and uninstalling
+  removes them again.
+- **Before reporting a bug to Vivaldi**, uninstall the mod and check whether the
+  problem is still there, as Vivaldi asks for all mods.
 - Used daily on Windows 11. Linux and macOS are tested automatically but less in
   real life, so feedback is very welcome.
 - Known limitations: see the [details](docs/DETAILS.md#known-limitations).

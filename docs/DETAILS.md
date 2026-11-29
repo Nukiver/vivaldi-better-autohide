@@ -77,6 +77,27 @@ opacity or blur 0 the effect is switched off completely. On weak integrated
 graphics with a video playing behind an open toolbar you might notice it. Then
 use a smaller blur or 100 % opacity.
 
+## Other mods and patch scripts
+
+The installer works the way Vivaldi's
+[Modding Vivaldi](https://forum.vivaldi.net/topic/10549/modding-vivaldi) guide
+describes JS mods. It changes only `window.html` (after a one-time backup,
+`window.html.sah-backup`) and adds two `<script>` lines inside `<body>`, each on a
+line of its own and marked `<!-- smart-autohide -->`. The script loads its
+stylesheet itself, so nothing goes into `<head>`. Uninstalling removes exactly these
+lines and leaves other mods alone.
+
+- **Other JS mods** (e.g. a `custom.js`) keep working side by side.
+- **Patch scripts from the forum**
+  ([Patching Vivaldi with batch scripts](https://forum.vivaldi.net/topic/10592/patching-vivaldi-with-batch-scripts))
+  that rebuild `window.html` from their own backup also remove our lines. Run the
+  installer again afterwards; with `-RegisterAutoPatch` / `--register-autopatch`
+  it does that by itself.
+- **CSS mods** via *Custom UI Modifications* are unaffected.
+- **Reporting bugs to Vivaldi:** uninstall the mod first and check whether the
+  problem is still there. Vivaldi asks this for every mod, because they can't
+  reproduce issues caused by modified files.
+
 ## How it works
 
 Vivaldi's UI is a web page (`window.html`) rendered with React, and mods can add
@@ -129,7 +150,7 @@ tools/diagnose.js        diagnostics snippet for bug reports
 
 - This is an **unofficial mod**. Vivaldi doesn't support JS mods, and a future
   Vivaldi version can break it. The installer keeps a backup
-  (`window.html.sah-backup`), and uninstalling restores the original.
+  (`window.html.sah-backup`), and uninstalling removes the mod's lines again.
 - On auto-hidden edges the page is stretched to the window edge, removing the few
   pixels Vivaldi normally leaves next to the panel strip.
 - Panels with their own solid background (e.g. Downloads) can't be made

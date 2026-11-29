@@ -11,7 +11,7 @@
       2. makes a one-time backup (window.html.sah-backup),
       3. copies smart-autohide.js / smart-autohide.css next to window.html,
       4. writes smart-autohide.config.js (installer options, e.g. -NoSettingsPage),
-      5. adds three lines (marked with <!-- smart-autohide -->) to window.html.
+      5. adds two <script> lines (marked with <!-- smart-autohide -->) inside <body> of window.html.
 
     It is safe to run as often as you like. Every Vivaldi update creates a new
     version folder WITHOUT the mod - just run the script again, or use
@@ -73,7 +73,6 @@ $RepoRoot  = Split-Path -Parent $PSScriptRoot          # install\ -> repository 
 $SrcDir    = Join-Path $RepoRoot 'src'
 $ModFiles  = @('smart-autohide.js', 'smart-autohide.css')
 $CfgFile   = 'smart-autohide.config.js'
-$CssLine   = '<link rel="stylesheet" href="smart-autohide.css" /> ' + $Marker
 $CfgLine   = '<script src="smart-autohide.config.js"></script> ' + $Marker
 $JsLine    = '<script src="smart-autohide.js"></script> ' + $Marker
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -143,7 +142,7 @@ function Insert-Before([string[]]$Lines, [string]$Tag, [string[]]$NewLines) {
 
 function Add-Injection([string]$Html, [string]$Nl) {
     $lines = $Html -split "\r?\n"
-    $lines = Insert-Before $lines '</head>' @(('  ' + $CssLine))
+    # Only <script> lines inside <body>, as in Vivaldi's "Modding Vivaldi" guide (the mod loads its CSS itself).
     $lines = Insert-Before $lines '</body>' @(('  ' + $CfgLine), ('  ' + $JsLine))
     return ($lines -join $Nl)
 }

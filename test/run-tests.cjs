@@ -84,6 +84,14 @@ async function freshPage() {
     const look = await page.evaluate(() => window.SmartAutoHide.settings.zones.left.look);
     assert(look && look.opacity === 80 && look.gap === 6, 'per-edge look missing: ' + JSON.stringify(look));
   });
+  await test('loads its own stylesheet (window.html only gets <script> lines, as in the Modding Vivaldi guide)', async () => {
+    const r = await page.evaluate(() => {
+      const links = [...document.querySelectorAll('link[rel="stylesheet"]')].filter(l => /smart-autohide\.css/.test(l.href));
+      return { n: links.length, ours: links[0] && links[0].dataset.sah, applied: !!links[0] && !!links[0].sheet,
+        stripFixed: getComputedStyle(document.querySelector('.sah-strip')).position };
+    });
+    assert(r.n === 1 && r.ours === 'stylesheet' && r.applied && r.stripFixed === 'fixed', JSON.stringify(r));
+  });
   await test('detects bars per edge (layout-agnostic)', async () => {
     const s = await status();
     assert(s.active, 'mod not active');
@@ -366,7 +374,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.7' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.7.2' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 

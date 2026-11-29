@@ -24,7 +24,6 @@ SELF="$HERE/$(basename "${BASH_SOURCE[0]}")"
 SRC="$(cd "$HERE/../src" && pwd)"
 FILES="smart-autohide.js smart-autohide.css"
 CFG=smart-autohide.config.js
-CSS_LINE="  <link rel=\"stylesheet\" href=\"smart-autohide.css\" /> $MARKER"
 CFG_LINE="  <script src=\"smart-autohide.config.js\"></script> $MARKER"
 JS_LINE="  <script src=\"smart-autohide.js\"></script> $MARKER"
 OS="$(uname -s)"
@@ -234,19 +233,19 @@ for wh in ${targets[@]+"${targets[@]}"}; do
     fi
     printf '/* Written by install.sh - installer options for Better Auto-Hide. */\nwindow.SmartAutoHideConfig = { settingsPage: %s };\n' "$settings_page" > "$dir/$CFG"
     # Our lines always go on lines of their own, so removing them later never touches Vivaldi's markup.
-    if awk -v css="$CSS_LINE" -v cfg="$CFG_LINE" -v js="$JS_LINE" '
+    # Only <script> lines inside <body>, as in Vivaldi's "Modding Vivaldi" guide (the mod loads its CSS itself).
+    if awk -v cfg="$CFG_LINE" -v js="$JS_LINE" '
         function inject(tag, add,   p, pre) {
           p = index(tolower($0), tag); pre = substr($0, 1, p - 1)
           if (pre ~ /[^ \t]/) { print pre; print add; $0 = substr($0, p) } else print add
         }
-        !h && index(tolower($0), "</head>") { inject("</head>", css); h = 1 }
         !b && index(tolower($0), "</body>") { inject("</body>", cfg "\n" js); b = 1 }
         { print }
-        END { if (!h || !b) exit 3 }' "$tmp" > "$tmp.new"; then
+        END { if (!b) exit 3 }' "$tmp" > "$tmp.new"; then
       cat "$tmp.new" > "$wh"
       say "  patched:  $wh"
     else
-      warn "  $wh: unexpected structure (no </head> or </body>) – skipped. Please open an issue."
+      warn "  $wh: unexpected structure (no </body>) – skipped. Please open an issue."
       failed=1
     fi
     rm -f "$tmp.new"

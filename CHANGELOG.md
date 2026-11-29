@@ -1,13 +1,20 @@
 # Changelog
 
-## 0.8.7 – unreleased
+Versions before 0.8.7.2 were development builds and were not released separately.
 
+## 0.8.7.2 – 2026-11-29 (first release)
+
+- Follows Vivaldi's *Modding Vivaldi* guide more closely: `window.html` now only gets two
+  `<script>` lines inside `<body>`. The mod loads its stylesheet itself, so the `<link>`
+  line in `<head>` is gone (removed automatically when you install over an older version).
+- Docs: how the mod gets along with other mods and the forum's patch scripts, and a note to
+  uninstall it before reporting bugs to Vivaldi.
 - macOS: the window buttons appeared the moment the top bar *started* sliding in, so they
   floated over the page for the length of the animation. Native buttons can't slide, so they
   now appear the moment the bar has arrived (after the animation time). They still disappear
   immediately when the bar starts sliding out.
 
-## 0.8.6 – unreleased
+## 0.8.6
 
 - Renamed to **Better Auto-Hide for Vivaldi** (repository `vivaldi-better-autohide`).
   Your settings, the auto-patch registration and the file names stay the same, so updating
@@ -23,7 +30,7 @@
 - `BetterAutoHide.report()` now includes the window-button state (`macButtons`).
 - Docs: Vivaldi Sync is confirmed working between devices.
 
-## 0.8.5 – unreleased
+## 0.8.5
 
 - Fix: on an open top bar, the thin gap between address bar and bookmarks bar (and the
   tile's padding) belonged to the web page underneath. Resting there closed the bar. An
@@ -39,7 +46,7 @@
 - Docs: shorter README with a table of contents. All installer options, FAQ,
   troubleshooting and limitations moved to `docs/DETAILS.md`.
 
-## 0.8.4 – unreleased
+## 0.8.4
 
 - Fix: overlapping trigger zones. An open toolbar is no longer covered by another edge's
   trigger zone: those zones are shortened by the space the open tile takes, so buttons at the
@@ -59,7 +66,7 @@
   executable bit is lost (GitHub ZIP). It's now `bash install/install.sh`, and
   `install-without-settings-page.sh` calls install.sh through bash.
 
-## 0.8.3 – unreleased
+## 0.8.3
 
 - New, per edge: **Click-through (scrollbar-friendly)**, for a page scrollbar under the
   trigger zone. Resting the mouse still opens the toolbar. A click, drag, right-click or
@@ -69,7 +76,7 @@
   the edge shows the toolbar immediately", and the settings say so. Off by default. In debug
   mode the stepped-aside zone shows in blue.
 
-## 0.8.2 – unreleased
+## 0.8.2
 
 - Changed: in a normal (non-maximized) window, leaving the window over an edge no longer
   opens that edge. It's now an option, off by default ("Also open a toolbar when the mouse
@@ -81,7 +88,7 @@
   changes) took the focus, and the tab bar closed. Bars the mouse is on now stay open.
 - README: a note on how this project was made.
 
-## 0.8.1 – unreleased
+## 0.8.1
 
 - Fix: address-bar suggestions appeared UNDER the bookmarks bar. Within an edge, the bar
   closest to the window edge is now painted on top, because popups open inward.
@@ -92,7 +99,7 @@
   inner parts), to track down clipping problems like cut-off panel buttons.
 - CI: PSScriptAnalyzer step fixed (it takes one file per call).
 
-## 0.8.0 – unreleased
+## 0.8.0
 
 - Linux and macOS support:
   - new `install.sh` (bash 3.2 compatible) finds Vivaldi in `/opt`, via the `vivaldi`
@@ -110,7 +117,7 @@
 - New: installer tests for Linux/macOS (`test/installer-test.sh`) and Windows
   (`test/installer-test.ps1`), GitHub Actions CI on Linux, macOS and Windows.
 
-## 0.7.0 – unreleased
+## 0.7.0
 
 - Colour: every edge now uses the colour of Vivaldi's own auto-hide. It is read from
   Vivaldi's stylesheets, falling back to the theme background (`--colorBg`). Semi-transparent
@@ -132,7 +139,7 @@
   - shorter sliders, "Troubleshooting" section, red two-click reset button
   - the "17s" hint moved into the number fields' tooltip
 
-## 0.6.0 – unreleased
+## 0.6.0
 
 - Fix: with long animations, the background tile and the bars drifted apart (tile first in,
   first out). All parts of an edge now slide the same distance as one block, and the tile
@@ -147,7 +154,7 @@
 - Top tile: 1 px more space below the bookmarks bar (now balanced with the space above
   the address bar).
 
-## 0.5.0 – unreleased
+## 0.5.0
 
 - Fix: visible line between address bar and bookmarks bar. Each edge now has ONE
   background tile behind its bars (the bars themselves are transparent), so two
@@ -167,7 +174,7 @@
 - New: `copy(SmartAutoHide.report())` now includes the theme colours and how each edge's
   colour was chosen.
 
-## 0.4.0 – unreleased
+## 0.4.0
 
 - Fix: touching the topmost pixel of a maximized window (Windows treats it as window
   frame) closed the top bar or cancelled opening it. Edges the mouse can't cross now count
@@ -184,7 +191,7 @@
 - Debug mode: the trigger zone shows yellow while waiting and green while open.
 - Backdrop blur now lives in per-edge rules, and is only applied when an edge is translucent.
 
-## 0.3.0 – unreleased
+## 0.3.0
 
 - Fix: settings were effectively per window. They are now global: stored in
   `chrome.storage.local` and pushed live to every open window (BroadcastChannel, with
@@ -199,7 +206,7 @@
   edge shared with another monitor.
 - "Detected" now says "In this window", because the detection is per window.
 
-## 0.2.0 – unreleased
+## 0.2.0
 
 - Fix: side bars (tabs, panels) were not detected when Vivaldi rendered them with 0 px first
   and sized them a moment later (e.g. right after turning off Vivaldi's own UI Auto-hide).

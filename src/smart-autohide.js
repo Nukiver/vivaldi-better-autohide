@@ -1,5 +1,5 @@
 /*!
- * Better Auto-Hide for Vivaldi  –  v0.8.7
+ * Better Auto-Hide for Vivaldi  –  v0.8.7.2
  * https://github.com/YOUR-GITHUB-USER/vivaldi-better-autohide
  * MIT License
  *
@@ -45,11 +45,37 @@
 
   if (window.BetterAutoHide || window.SmartAutoHide) return; // loaded twice? → do nothing
 
+  /*
+   * Our stylesheet sits next to this script. We load it ourselves, so window.html
+   * only needs <script> lines inside <body> – the way Vivaldi's "Modding Vivaldi"
+   * guide describes JS mods. (Older installs linked it in <head>: reused.)
+   */
+  const SCRIPT_SRC = (document.currentScript && document.currentScript.src) || '';
+  const stylesheetReady = new Promise(resolve => {
+    try {
+      const done = () => resolve();
+      const existing = [...document.querySelectorAll('link[rel="stylesheet"]')]
+        .find(l => /(^|\/)smart-autohide\.css([?#]|$)/.test(l.getAttribute('href') || ''));
+      const link = existing || document.createElement('link');
+      if (existing && existing.sheet) { done(); return; }
+      link.addEventListener('load', done, { once: true });
+      link.addEventListener('error', () => { console.warn('[BetterAutoHide] smart-autohide.css could not be loaded.'); done(); }, { once: true });
+      setTimeout(done, 3000);   // never block the mod for good
+      if (!existing) {
+        if (!SCRIPT_SRC) { done(); return; }
+        link.rel = 'stylesheet';
+        link.href = new URL('smart-autohide.css', SCRIPT_SRC).href;
+        link.setAttribute('data-sah', 'stylesheet');
+        (document.head || document.documentElement).appendChild(link);
+      }
+    } catch (err) { resolve(); }
+  });
+
   /* ════════════════════════════════════════════════════════════════════════
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.7';
+  const VERSION = '0.8.7.2';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
   const SYNC_KEY = 'smartAutoHide.sync.v1';            // copy in chrome.storage.sync (Vivaldi Sync)
   const SAVED_AT_KEY = 'smartAutoHide.savedAt.v1';     // when settings were last changed on THIS device
@@ -2816,5 +2842,5 @@
     };
   }
 
-  init();
+  stylesheetReady.then(init);
 })();
