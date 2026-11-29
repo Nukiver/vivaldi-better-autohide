@@ -1,0 +1,136 @@
+# Changelog
+
+## 0.8.0 – unreleased
+
+- Linux and macOS support:
+  - new `install.sh` (bash 3.2 compatible) finds Vivaldi in `/opt`, via the `vivaldi`
+    command and in `/Applications`
+  - `--register-autopatch`: apt / pacman / dnf hook on Linux, LaunchAgent on macOS
+  - clear messages for Flatpak/Snap and for missing permissions (sudo, macOS App Management)
+  - platform-aware edges: macOS menu bar and top taskbars/panels are not treated as a
+    "wall"; reaching into them still opens the top bar
+  - Command (macOS) / Super (Linux) as instant-open key; Mac key names in the settings
+- Forum request: "open toolbars ONLY while the key is held".
+- Normal window: entering the window from outside right next to an edge counts as
+  touching it (the trigger strip may lie inside the OS resize border).
+- Installers: injected lines always go on lines of their own, so a minified
+  `window.html` is handled safely (found by the new installer tests).
+- New: installer tests for Linux/macOS (`test/installer-test.sh`) and Windows
+  (`test/installer-test.ps1`), GitHub Actions CI on Linux, macOS and Windows.
+
+## 0.7.0 – unreleased
+
+- Colour: every edge now uses the colour of Vivaldi's own auto-hide. It is read from
+  Vivaldi's stylesheets, falling back to the theme background (`--colorBg`). Semi-transparent
+  inner areas (e.g. a panel) are cleared, so the tile colour is even. Colours are now read
+  exactly (previously semi-transparent colours could be off by one).
+- Fix (would have been serious): reading Vivaldi's colour inserted a helper element, which
+  triggered an endless relayout loop. The mod now ignores changes to its own elements, and
+  a test checks that it is idle when nothing changes.
+- Normal (non-maximized) window: touching the edge through Windows' resize border now starts
+  the open delay (like Vivaldi's own auto-hide). Coming straight back cancels it.
+- Switching tabs while the mouse rests on the tab bar keeps it open (click, wheel, Ctrl+Tab).
+  A new tab still opens the address bar for typing.
+- Settings UI:
+  - edge cards fold open and closed, start collapsed, show a one-line summary and remember
+    whether they were open
+  - per-edge appearance appears only while "Set appearance per edge" is on, and the global
+    appearance disappears then; all values are kept
+  - "Instant-open key" as keycap buttons (None / Ctrl / Alt / Shift) with an explanation
+  - shorter sliders, "Troubleshooting" section, red two-click reset button
+  - the "17s" hint moved into the number fields' tooltip
+
+## 0.6.0 – unreleased
+
+- Fix: with long animations, the background tile and the bars drifted apart (tile first in,
+  first out). All parts of an edge now slide the same distance as one block, and the tile
+  can no longer pick up Vivaldi's own transition or background styles.
+- Fix: with a trigger zone wider than the gap and a long animation, a bar could flicker open
+  and closed. The trigger zone keeps its full size until the bar has finished sliding in,
+  and the watchdog waits for the animation.
+- Fix: closing a tab with the middle mouse button closed the tab bar (Vivaldi focuses the next
+  page, which looked like a click into the page). Bars the mouse is on now stay open.
+- Fix: dark strip at the right window edge. Vivaldi leaves a few px between page and panel
+  strip. On auto-hidden edges the page now reaches the window edge.
+- Top tile: 1 px more space below the bookmarks bar (now balanced with the space above
+  the address bar).
+
+## 0.5.0 – unreleased
+
+- Fix: visible line between address bar and bookmarks bar. Each edge now has ONE
+  background tile behind its bars (the bars themselves are transparent), so two
+  separately blurred backgrounds no longer meet in the middle.
+- Fix: side bars used the page-dependent accent colour with transparent Windows themes.
+  They now use the theme background (`--colorBg`); top/bottom keep the accent colour.
+- Fix: the panel bar (e.g. Downloads) draws its own solid background. Its edge is now
+  shown solid in exactly that colour, the panel gets the tile's rounded corners, and the
+  settings show a note.
+- Fix: corners facing the window edge are never rounder than the distance from the
+  edge, so with 0 px the tile is really flush.
+- Fix: on a fresh install (no saved settings) the settings UI failed to open.
+- Changed: the appearance (opacity, blur, distance from edge, corner radius, animation) is
+  global by default. "Set appearance per edge" turns on per-edge values, and the inactive
+  controls are greyed out. Settings from 0.4 are migrated.
+- Changed: "only one toolbar at a time" is no longer a setting – it is always on.
+- New: `copy(SmartAutoHide.report())` now includes the theme colours and how each edge's
+  colour was chosen.
+
+## 0.4.0 – unreleased
+
+- Fix: touching the topmost pixel of a maximized window (Windows treats it as window
+  frame) closed the top bar or cancelled opening it. Edges the mouse can't cross now count
+  as "on the edge". At the other edges of a maximized window (neighbouring monitor), bars
+  still close immediately. In a normal window, the resize border gets a 0.5 s grace period.
+- New: only one toolbar at a time (like Vivaldi). Side bars now use the full window height.
+- New: floating tile look: gap to the window edge (default 6 px), rounded corners
+  (default 10 px). Bars of one edge (address + bookmarks bar) form one tile in one colour,
+  without a seam.
+- New: opacity and blur per edge (older global values are migrated).
+- New: installer option `-NoSettingsPage` / `--no-settings-page` plus
+  `install-without-settings-page.cmd/.sh`. It replaces the in-app setting
+  "Show these settings in Vivaldi's settings".
+- Debug mode: the trigger zone shows yellow while waiting and green while open.
+- Backdrop blur now lives in per-edge rules, and is only applied when an edge is translucent.
+
+## 0.3.0 – unreleased
+
+- Fix: settings were effectively per window. They are now global: stored in
+  `chrome.storage.local` and pushed live to every open window (BroadcastChannel, with
+  storage events and a re-read on window focus as fallbacks).
+- Fix: the mod also ran in Vivaldi's separate settings window and hid its title bar
+  there. It now only auto-hides in real browser windows; a settings window shows a note.
+- Fix: turning Smart Auto-Hide off now restores the normal UI in every window.
+- New look: frosted glass like Vivaldi's own auto-hide (opacity 80 %, blur 20 px by default;
+  new "Background blur" setting). Solid at 100 % opacity.
+- Removed the drop shadow around open bars (looked like an outline).
+- Side edges now default to a 6 px trigger zone: 2 px was almost impossible to hit at an
+  edge shared with another monitor.
+- "Detected" now says "In this window", because the detection is per window.
+
+## 0.2.0 – unreleased
+
+- Fix: side bars (tabs, panels) were not detected when Vivaldi rendered them with 0 px first
+  and sized them a moment later (e.g. right after turning off Vivaldi's own UI Auto-hide).
+  All candidate bars are now watched for size changes, plus follow-up scans after startup.
+- Fix: bars were see-through as overlays (transparent themes / Windows transparency).
+  They now get a solid backing in the colour they really had. New setting: toolbar opacity.
+- Fix: leaving a non-maximized window did not close bars immediately.
+- Fix: window-drag areas inside a bar (empty toolbar space) counted as "mouse left".
+- New: anti-stuck timeout – closes a bar the browser still reports as hovered after the mouse
+  has not moved for a while (default 6 s, 0 = off). No flicker when resting at the edge.
+- New: "Re-detect toolbars" button, `SmartAutoHide.set()`, `SmartAutoHide.report()` with a
+  trace of the last decisions for bug reports.
+- Fix: Windows installer failed with "The property 'Count' cannot be found" when exactly one
+  Vivaldi install folder exists.
+
+## 0.1.0
+
+First version.
+
+- Per-edge auto-hide (top/left/right/bottom) for any toolbar layout
+- Open delay, close delay and trigger zone per edge; free number input (`17s`)
+- Anti-stuck: window leave/blur, page click, watchdog, Esc
+- Typing guard, keyboard reveal, menu and drag & drop holds
+- Settings embedded in Vivaldi Settings → Appearance, plus a dialog (right-click a screen edge)
+- Windows installer with optional auto re-patch task; experimental Linux/macOS installer
+- Playwright behaviour tests against a mock Vivaldi DOM

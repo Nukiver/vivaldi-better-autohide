@@ -1,0 +1,2237 @@
+/*!
+ * Smart Auto-Hide for Vivaldi  –  v0.8.0
+ * https://github.com/Nukiver/vivaldi-smart-autohide
+ * MIT License
+ *
+ * Replaces Vivaldi's built-in "UI Auto-hide" with
+ *   - per-edge open delay (hover intent: just passing by does nothing),
+ *   - per-edge close delay (0 ms = hide instantly),
+ *   - adjustable trigger zone width,
+ *   - robust anti-stuck handling (leaving the window, clicking into the page,
+ *     window losing focus, Esc) that never hides a bar you are typing in.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * HOW IT WORKS (short version)
+ *
+ *  1. scan()    Finds Vivaldi's toolbars (header, address bar, bookmarks bar,
+ *               tab bar, panels, status bar), measures where Vivaldi placed them
+ *               and assigns each one to the window edge it sits on. Because this
+ *               is based on geometry, it works with ANY toolbar layout.
+ *
+ *  2. CSS       Bars of enabled edges are taken out of the normal layout
+ *               (position: fixed at exactly their natural spot) and slid
+ *               off-screen. The web page gets the freed space. An attribute such
+ *               as <html data-sah-top="open"> slides the bars back in.
+ *
+ *  3. Strips    Invisible strips (a few px wide) at the window edges detect the
+ *               mouse. They are needed because the web page runs in its own
+ *               process (<webview>) and sends no mouse events to the browser UI.
+ *
+ *  4. Per edge  a small state machine:
+ *                 idle ──enter strip──▶ armed ──open delay──▶ open
+ *                  ▲                      │ (leave strip = cancel)  │ leave bar
+ *                  └──────── close delay ◀── closing ◀─────────────┘
+ *               plus guards (typing, menus, drag & drop) and a watchdog that
+ *               closes bars whose "mouse is over me" state got lost.
+ *
+ * GROUND RULES (keep Vivaldi happy)
+ *  - Never touch React-managed `class` attributes and never move Vivaldi's DOM
+ *    nodes. We only add data-sah-* attributes and our own elements.
+ *  - Everything is wrapped so that an error in this mod cannot break the UI.
+ * ─────────────────────────────────────────────────────────────────────────────
+ */
+(() => {
+  'use strict';
+
+  if (window.SmartAutoHide) return; // loaded twice? → do nothing
+
+  /* ════════════════════════════════════════════════════════════════════════
+   * 1. CONSTANTS & DEFAULTS
+   * ════════════════════════════════════════════════════════════════════════ */
+
+  const VERSION = '0.8.0';
+  const STORAGE_KEY = 'smartAutoHide.settings.v1';
+  const EDGES = ['top', 'left', 'right', 'bottom'];
+  // 'meta' = Command on macOS, Super on Linux (not offered on Windows: the Windows key opens the Start menu).
+  const MODIFIERS = ['none', 'ctrl', 'alt', 'shift', 'meta'];
+  const HTML = document.documentElement;
+
+  /**
+   * Toolbars we know about. If one is nested inside another (e.g. the tab bar
+   * inside #header when tabs are on top), only the outermost one is used.
+   */
+  const BARS = [
+    { sel: '#header',           name: { en: 'Header / tabs', de: 'Kopfzeile / Tabs' } },
+    { sel: '.mainbar',          name: { en: 'Address bar',   de: 'Adressleiste' } },
+    { sel: '.bookmark-bar',     name: { en: 'Bookmarks bar', de: 'Lesezeichenleiste' } },
+    { sel: '.tabbar-wrapper',   name: { en: 'Tab bar',       de: 'Tableiste' } },
+    { sel: '#panels-container', name: { en: 'Panels',        de: 'Panels' } },
+    { sel: '#footer',           name: { en: 'Status bar',    de: 'Statusleiste' } },
+  ];
+  const BAR_SELECTOR = BARS.map(b => b.sel).join(', ');
+
+  /**
+   * Heading text of Vivaldi's own "UI Auto-hide" settings section. Our settings
+   * are inserted right below it (Settings → Appearance). Add your UI language
+   * here if the section does not show up for you.
+   */
+  const SETTINGS_ANCHOR =
+    /auto[\s ‐-―-]*hide|automatisch(?:es)?\s+ausblenden|ausblenden.*automatisch|auto[\s-]*ausblenden/i;
+
+  /** Clicking these inside a bar usually opens a (native) menu → keep the bar open for a moment. */
+  const MENU_TRIGGER = '[aria-haspopup], .folder, button.vivaldi, .button-menu';
+
+  /** Classes on #browser that change all the time and do not affect layout. */
+  const VOLATILE_BROWSER_CLASSES = new Set(['hasfocus', 'isblurred']);
+
+  const TIMING = {
+    WATCHDOG_MS: 250,              // how often open bars are re-checked
+    OPEN_GRACE_MS: 450,            // watchdog ignores a bar right after it opened (+ the animation time)
+    TYPING_IDLE_MS: 6000,          // "typing" = text field focused AND a key pressed within this time
+    MENU_HOLD_MS: 6000,            // max. time a bar stays open after a menu was opened from it
+    DRAG_HOLD_MS: 15000,           // max. time a bar stays open during drag & drop
+    UI_CLICK_WINDOW_MS: 400,       // page focus this soon after a click in the UI = not a "page click"
+    FORCED_CLOSE_COOLDOWN_MS: 400, // after Esc/blur etc. the edge ignores the mouse briefly
+    SCAN_DEBOUNCE_MS: 120,
+    FOLLOW_UP_SCANS_MS: [300, 1000, 2500], // Vivaldi sizes some bars a moment after rendering them
+    WINDOW_EDGE_MARGIN_PX: 8,      // "left the document" this close to an edge = left the window
+    NC_HOLD_FALLBACK_MS: 10000,    // max. hold on a window-drag area if the anti-stuck timeout is off
+    FRAME_GRACE_MS: 500,           // normal window: pointer on the resize border – wait before closing
+    FRAME_EDGE_HOLD_MS: 1500,
+    ENTRY_SLACK_PX: 8,             // entering the window this close to a trigger zone counts as touching the edge      // normal window: bar opened from the resize border stays this long without events
+    TRACE_SIZE: 200,               // entries kept for SmartAutoHide.report()
+  };
+
+  /**
+   * Extra tile size on the inner side of horizontal edges: Vivaldi's address bar
+   * sits 8 px below the tile's top but the bookmarks only 7 px above its bottom –
+   * 1 px more makes the tile look balanced.
+   */
+  const TILE_INNER_PAD = { top: 1, bottom: 1, left: 0, right: 0 };
+
+  /**
+   * Value limits. `sliderMax` is the comfortable slider range; the number field
+   * next to each slider accepts anything up to `hardMax` (e.g. "17s").
+   */
+  const LIMITS = {
+    delay:   { min: 0, sliderMax: 2000, step: 10, hardMax: 3600000 }, // ms (1 h)
+    trigger: { min: 1, sliderMax: 40,   step: 1,  hardMax: 500 },     // px
+    anim:    { min: 0, sliderMax: 600,  step: 10, hardMax: 10000 },   // ms
+    opacity: { min: 10, sliderMax: 100, step: 5,  hardMax: 100 },     // %
+    stale:   { min: 0, sliderMax: 20000, step: 500, hardMax: 3600000 }, // ms (0 = off)
+    blur:    { min: 0, sliderMax: 40, step: 1, hardMax: 200 },        // px
+    gap:     { min: 0, sliderMax: 24, step: 1, hardMax: 200 },        // px
+    radius:  { min: 0, sliderMax: 24, step: 1, hardMax: 200 },        // px
+  };
+
+  /**
+   * Defaults are tuned for multi-monitor setups with a maximized window:
+   * the top edge is a "wall" (the mouse stops there) → short delay;
+   * left/right edges border other monitors → longer delay so crossing
+   * over to the neighbouring screen never opens anything.
+   */
+  const DEFAULTS = {
+    enabled: true,
+    zones: {
+      top:    { enabled: true, openDelay: 150, closeDelay: 350, triggerSize: 3 },
+      left:   { enabled: true, openDelay: 400, closeDelay: 350, triggerSize: 6 },
+      right:  { enabled: true, openDelay: 450, closeDelay: 400, triggerSize: 6 },
+      bottom: { enabled: true, openDelay: 200, closeDelay: 300, triggerSize: 3 },
+    },
+    /**
+     * Look of the floating toolbar tile. One global set by default; with
+     * lookPerEdge each edge uses its own copy (zones[edge].look).
+     *   opacity %, blur px (frosted glass), animationMs, gap px (distance from
+     *   the window edge), radius px (rounded corners)
+     */
+    look: { opacity: 80, blur: 20, animationMs: 160, gap: 6, radius: 10 },
+    lookPerEdge: false,
+    closeOnWindowLeave: true,
+    closeOnPageFocus: true,
+    keepOpenWhileTyping: true,
+    revealOnFocus: true,
+    clickEdgeOpensNow: true,
+    instantModifier: 'none',
+    requireModifier: false,  // forum request: toolbars open ONLY while the instant-open key is held
+    staleHoverMs: 6000,      // anti-stuck: close if the mouse "rests" on a bar this long (0 = off)
+    debug: false,
+  };
+
+  /* ════════════════════════════════════════════════════════════════════════
+   * 2. TRANSLATIONS (English + German; add more languages here)
+   * ════════════════════════════════════════════════════════════════════════ */
+
+  const STRINGS = {
+    en: {
+      title: 'Smart Auto-Hide',
+      intro: 'Per-edge delays for Vivaldi’s toolbars. Changes apply instantly and are saved automatically.',
+      nativeWarning: 'Vivaldi’s built-in “UI Auto-hide” is switched on. Please turn it off – Smart Auto-Hide pauses while it is active so the two don’t fight.',
+      enabled: 'Enable Smart Auto-Hide',
+      edge_top: 'Top', edge_left: 'Left', edge_right: 'Right', edge_bottom: 'Bottom',
+      detected: 'Detected:',
+      noBar: 'No toolbar at this edge',
+      zoneEnabled: 'Auto-hide this edge',
+      openDelay: 'Show after',
+      openDelayHint: 'How long the mouse has to rest at the edge. Just passing by (e.g. to another monitor) does nothing.',
+      closeDelay: 'Hide after',
+      closeDelayHint: '0 = hide immediately when the mouse leaves the toolbar',
+      triggerSize: 'Trigger zone',
+      triggerSizeHint: 'Width of the invisible strip at the window edge',
+      beyondSlider: 'Custom value beyond the slider range',
+      numberHint: 'Number fields also accept values like “17s” or “1.5 s” – even beyond the slider range.',
+      behaviour: 'Behaviour',
+      closeOnWindowLeave: 'Hide immediately when the mouse leaves the window (monitor switch) or the window loses focus',
+      closeOnPageFocus: 'Hide when clicking into the web page',
+      keepOpenWhileTyping: 'Stay open while typing in a toolbar (address bar, search field)',
+      revealOnFocus: 'Show a toolbar when it receives keyboard focus (e.g. Ctrl+L)',
+      clickEdgeOpensNow: 'Clicking the edge shows the toolbar immediately',
+      instantModifier: 'Instant-open key',
+      instantModifierHint: 'Hold this key while the mouse touches an edge and the toolbar opens immediately, without waiting for \u201cShow after\u201d. Only modifier keys are possible: while a web page has focus, the browser UI only learns whether these keys are held.',
+      mod_none: 'None', mod_ctrl: 'Ctrl', mod_alt: 'Alt', mod_shift: 'Shift', mod_meta_mac: '\u2318 Command', mod_meta_linux: 'Super',
+      mod_ctrl_mac: '\u2303 Control', mod_alt_mac: '\u2325 Option', mod_shift_mac: '\u21e7 Shift',
+      requireModifier: 'Open toolbars ONLY while this key is held (no accidental opening at all)',
+      requireModifierHint: 'Press the key first, then move to the edge. Clicking the edge and keyboard focus (e.g. Ctrl+L) still work.',
+      statusShow: 'show', statusHide: 'hide', statusOff: 'Off', statusNoBar: 'No toolbar in this window',
+      perEdgeActive: 'Each edge above now has its own \u201cAppearance\u201d section. Your global values are kept and come back when you turn this off.',
+      troubleshooting: 'Troubleshooting',
+      animationMs: 'Animation',
+      appearance: 'Appearance',
+      barOpacity: 'Opacity',
+      barBlur: 'Blur',
+      lookHint: 'Opacity 100 % = solid. Below that the page shines through, blurred by \u201cBlur\u201d (0 = no blur).',
+      tileGap: 'Distance from edge',
+      tileGapHint: 'Toolbars float as a tile this far from the window edges. 0 = flush. Note: the operating system reserves the outermost pixels of a window for its frame / resize border; the mod compensates, but if a bar flickers or closes right at the edge, try 0 px.',
+      tileRadius: 'Corner radius',
+      tileRadiusHint: 'Corners that face the window edge are never rounder than the distance from the edge \u2013 at 0 px the tile is really flush.',
+      lookPerEdge: 'Set appearance per edge',
+      lookPerEdgeHint: 'Off: the values below apply to every edge. On: each edge above gets its own appearance.',
+      edgeLook: 'Appearance',
+      edgeLookOff: 'Uses the global appearance \u2013 turn on \u201cSet appearance per edge\u201d to change it here.',
+      solidNote: 'Contains a panel with its own solid background (e.g. Downloads): while it is open this edge is shown solid in that colour, so opacity and blur don\u2019t apply.',
+      detectedHere: 'In this window:',
+      noBarHere: 'No toolbar at this edge in this window',
+      settingsWindow: 'This is a settings window: auto-hide is not applied here, and toolbars are detected in your browser windows. All settings apply to every window.',
+      globalHint: 'Settings apply to all Vivaldi windows.',
+      staleHoverMs: 'Anti-stuck timeout',
+      staleHoverHint: 'Hides a toolbar when the mouse hasn\u2019t moved for this long \u2013 catches cases where the browser never reports that the mouse left. 0 = off.',
+      rescan: 'Re-detect toolbars',
+      other: 'Other',
+      debug: 'Debug mode (highlight trigger zones, log to the UI console)',
+      reset: 'Reset to defaults',
+      resetConfirm: 'Click again to reset everything',
+      rightClickHint: 'Tip: right-click any screen edge to open these settings in a window.',
+      close: 'Close',
+    },
+    de: {
+      title: 'Smart Auto-Hide',
+      intro: 'Verzögerungen pro Bildschirmkante für Vivaldis Leisten. Änderungen wirken sofort und werden automatisch gespeichert.',
+      nativeWarning: 'Vivaldis eingebautes „UI Auto-hide“ ist eingeschaltet. Bitte ausschalten – solange pausiert Smart Auto-Hide, damit sich beide nicht in die Quere kommen.',
+      enabled: 'Smart Auto-Hide aktivieren',
+      edge_top: 'Oben', edge_left: 'Links', edge_right: 'Rechts', edge_bottom: 'Unten',
+      detected: 'Erkannt:',
+      noBar: 'Keine Leiste an dieser Kante',
+      zoneEnabled: 'An dieser Kante automatisch ausblenden',
+      openDelay: 'Einblenden nach',
+      openDelayHint: 'So lange muss die Maus am Rand verweilen. Nur Vorbeistreifen (z. B. zum Nachbarmonitor) löst nichts aus.',
+      closeDelay: 'Ausblenden nach',
+      closeDelayHint: '0 = sofort ausblenden, sobald die Maus die Leiste verlässt',
+      triggerSize: 'Auslösezone',
+      triggerSizeHint: 'Breite des unsichtbaren Streifens am Fensterrand',
+      beyondSlider: 'Eigener Wert außerhalb des Reglerbereichs',
+      numberHint: 'Zahlenfelder akzeptieren auch Werte wie „17s“ oder „1,5 s“ – auch außerhalb des Reglerbereichs.',
+      behaviour: 'Verhalten',
+      closeOnWindowLeave: 'Sofort ausblenden, wenn die Maus das Fenster verlässt (Monitorwechsel) oder das Fenster den Fokus verliert',
+      closeOnPageFocus: 'Ausblenden beim Klick in die Webseite',
+      keepOpenWhileTyping: 'Offen lassen, solange ich in einer Leiste tippe (Adressleiste, Suchfeld)',
+      revealOnFocus: 'Leiste einblenden, wenn sie den Tastaturfokus bekommt (z. B. Strg+L)',
+      clickEdgeOpensNow: 'Klick auf den Rand blendet sofort ein',
+      instantModifier: 'Sofort-\u00d6ffnen-Taste',
+      instantModifierHint: 'Halte diese Taste, w\u00e4hrend die Maus eine Kante ber\u00fchrt, und die Leiste \u00f6ffnet sofort \u2013 ohne \u201eEinblenden nach\u201c abzuwarten. Nur Zusatztasten sind m\u00f6glich: Solange eine Webseite den Fokus hat, erf\u00e4hrt die Browser-Oberfl\u00e4che nur, ob diese Tasten gedr\u00fcckt sind.',
+      mod_none: 'Keine', mod_ctrl: 'Strg', mod_alt: 'Alt', mod_shift: 'Umschalt', mod_meta_mac: '\u2318 Command', mod_meta_linux: 'Super',
+      mod_ctrl_mac: '\u2303 Control', mod_alt_mac: '\u2325 Option', mod_shift_mac: '\u21e7 Umschalt',
+      requireModifier: 'Leisten NUR \u00f6ffnen, solange diese Taste gehalten wird (kein versehentliches \u00d6ffnen mehr)',
+      requireModifierHint: 'Erst die Taste dr\u00fccken, dann zur Kante fahren. Klick auf den Rand und Tastaturfokus (z.\u00a0B. Strg+L) funktionieren weiterhin.',
+      statusShow: 'ein', statusHide: 'aus', statusOff: 'Aus', statusNoBar: 'In diesem Fenster keine Leiste',
+      perEdgeActive: 'Jede Kante oben hat jetzt einen eigenen Abschnitt \u201eDarstellung\u201c. Deine globalen Werte bleiben erhalten und gelten wieder, wenn du das ausschaltest.',
+      troubleshooting: 'Fehlersuche',
+      animationMs: 'Animation',
+      appearance: 'Darstellung',
+      barOpacity: 'Deckkraft',
+      barBlur: 'Unsch\u00e4rfe',
+      lookHint: 'Deckkraft 100\u00a0% = deckend. Darunter scheint die Seite durch, weichgezeichnet per \u201eUnsch\u00e4rfe\u201c (0 = keine).',
+      tileGap: 'Abstand zum Rand',
+      tileGapHint: 'Leisten schweben als Kachel mit diesem Abstand zum Fensterrand. 0 = b\u00fcndig. Hinweis: Das Betriebssystem reserviert die \u00e4u\u00dfersten Pixel eines Fensters f\u00fcr Rahmen bzw. Gr\u00f6\u00dfen\u00e4nderung; die Mod gleicht das aus, aber falls eine Leiste direkt am Rand flackert oder zugeht, probier 0\u00a0px.',
+      tileRadius: 'Eckenradius',
+      tileRadiusHint: 'Ecken zum Fensterrand hin sind nie runder als der Abstand zum Rand \u2013 bei 0\u00a0px ist die Kachel wirklich b\u00fcndig.',
+      lookPerEdge: 'Darstellung pro Kante festlegen',
+      lookPerEdgeHint: 'Aus: Die Werte unten gelten f\u00fcr jede Kante. An: Jede Kante oben bekommt ihre eigene Darstellung.',
+      edgeLook: 'Darstellung',
+      edgeLookOff: 'Nutzt die globale Darstellung \u2013 \u201eDarstellung pro Kante festlegen\u201c einschalten, um sie hier zu \u00e4ndern.',
+      solidNote: 'Enth\u00e4lt ein Panel mit eigenem deckenden Hintergrund (z.\u00a0B. Downloads): Solange es offen ist, wird diese Kante deckend in dessen Farbe gezeigt \u2013 Deckkraft und Unsch\u00e4rfe greifen dann nicht.',
+      detectedHere: 'In diesem Fenster:',
+      noBarHere: 'In diesem Fenster keine Leiste an dieser Kante',
+      settingsWindow: 'Dies ist ein Einstellungsfenster: Hier wird nichts ausgeblendet, Leisten werden in deinen Browserfenstern erkannt. Alle Einstellungen gelten f\u00fcr jedes Fenster.',
+      globalHint: 'Die Einstellungen gelten f\u00fcr alle Vivaldi-Fenster.',
+      staleHoverMs: 'H\u00e4nge-Schutz',
+      staleHoverHint: 'Blendet eine Leiste aus, wenn sich die Maus so lange nicht bewegt hat \u2013 f\u00e4ngt F\u00e4lle ab, in denen der Browser das Verlassen nie meldet. 0 = aus.',
+      rescan: 'Leisten neu erkennen',
+      other: 'Sonstiges',
+      debug: 'Debug-Modus (Auslösezonen einfärben, Protokoll in der UI-Konsole)',
+      reset: 'Auf Standard zurücksetzen',
+      resetConfirm: 'Zum Zurücksetzen von allem erneut klicken',
+      rightClickHint: 'Tipp: Rechtsklick auf einen Bildschirmrand öffnet diese Einstellungen als Fenster.',
+      close: 'Schließen',
+    },
+  };
+  const LANG = /^de\b/i.test(navigator.language || '') ? 'de' : 'en';
+
+  /** 'win' | 'mac' | 'linux' – Vivaldi puts the platform on #browser; the user agent is the fallback. */
+  function detectPlatform() {
+    const b = document.getElementById('browser');
+    for (const p of ['mac', 'linux', 'win']) if (b && b.classList.contains(p)) return p;
+    const ua = navigator.userAgent;
+    return /Mac OS X|Macintosh/.test(ua) ? 'mac' : /Linux|X11|CrOS/.test(ua) ? 'linux' : 'win';
+  }
+  let PLATFORM = detectPlatform();
+
+  /** Written by the installer (smart-autohide.config.js); e.g. install-without-settings-page.cmd. */
+  const CONFIG = window.SmartAutoHideConfig || {};
+  const SETTINGS_PAGE = CONFIG.settingsPage !== false;
+  const t = key => STRINGS[LANG][key] ?? STRINGS.en[key] ?? key;
+
+  /* ════════════════════════════════════════════════════════════════════════
+   * 3. STATE
+   * ════════════════════════════════════════════════════════════════════════ */
+
+  let settings = clone(DEFAULTS);
+  let browserEl = null;
+  let browserClassObserver = null;
+  let dynStyle = null;                 // <style> with per-element geometry rules
+  let lastLayoutSig = '';
+  let scanTimer = 0;
+  let scanTimes = [];
+  let saveTimer = 0;
+  let settingsSyncTimer = 0;
+  let watchdog = 0;
+  let lastUiPointerDownAt = 0;
+  let lastKeyAt = 0;
+  let focusAt = 0;
+  let uid = 0;
+  let inlineUI = null;                 // settings embedded in Vivaldi's settings page
+  let dialog = null;                   // floating settings window
+  let lastHeadingDebug = '';
+  let lastUiPointerAt = 0;             // last real pointer activity anywhere in the browser UI
+  let lastCandidates = [];             // what the last scan saw (for status/report)
+  const trace = [];                    // ring buffer of decisions (SmartAutoHide.report())
+  const uis = new Set();               // all live settings UIs (for refresh)
+  const state = { active: false, nativeActive: false, browserWindow: false };
+
+  /** One entry per edge. */
+  const zones = Object.fromEntries(EDGES.map(edge => [edge, {
+    edge,
+    items: [],        // [{ el, bar, r (natural rect), sid, geom }]
+    els: [],          // the toolbar elements at this edge
+    strip: null,      // our trigger strip element
+    state: 'idle',    // 'idle' | 'armed' | 'open' | 'closing'
+    timer: 0,
+    openedAt: 0,
+    holdUntil: 0,
+    holdReason: '',
+    holdStart: 0,
+    suppressUntil: 0,
+    requireMove: false,  // after an anti-stuck close: ignore the strip until the mouse really moves
+    tile: null,          // our background element behind the bars of this edge
+    tileGeom: null,      // its rect + offset
+    radii: [0, 0, 0, 0],
+    solid: false,        // contains a solid inner panel → no translucency
+    colorInfo: null,
+    staleSuspected: false,
+    lastStayReason: '',
+    pointerInside: false, // the mouse is on this edge's bars/strip (per our own events)
+    pointerAt: 0,         // last mouse activity there
+  }]));
+  const ZONES = EDGES.map(e => zones[e]);
+
+  /* ════════════════════════════════════════════════════════════════════════
+   * 4. SMALL HELPERS
+   * ════════════════════════════════════════════════════════════════════════ */
+
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+
+  /** Every decision goes into a small ring buffer (see report()); the console only in debug mode. */
+  function log(...args) {
+    const text = args.map(a => (a && typeof a === 'object') ? JSON.stringify(a) : String(a)).join(' ');
+    trace.push(`${(performance.now() / 1000).toFixed(2)}s ${text}`);
+    if (trace.length > TIMING.TRACE_SIZE) trace.shift();
+    if (settings.debug) console.log('%c[SmartAutoHide]', 'color:#d6336c;font-weight:bold', ...args);
+  }
+
+  /** Minimal element factory: h('div', { class: 'x', text: 'hi', onclick: fn }, child, …) */
+  function h(tag, props, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'text') el.textContent = v;
+      else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const c of children.flat()) {
+      if (c == null || c === false) continue;
+      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return el;
+  }
+
+  function isTextEntry(el) {
+    if (!el) return false;
+    if (el.isContentEditable || el.tagName === 'TEXTAREA') return true;
+    if (el.tagName === 'INPUT') return !/^(button|checkbox|radio|range|submit|reset|color|file|image)$/i.test(el.type);
+    return false;
+  }
+
+  /** The zone a DOM node belongs to (only bars of enabled edges are tagged). */
+  function zoneOf(node) {
+    const el = node && (node.nodeType === 1 ? node : node.parentElement);
+    if (!el || !el.closest) return null;
+    if (el.classList.contains('sah-strip')) return zones[el.getAttribute('data-edge')]; // a trigger strip is part of its edge
+    const bar = el.closest('[data-sah-zone]');
+    return bar ? zones[bar.getAttribute('data-sah-zone')] : null;
+  }
+
+  /** The appearance that applies to an edge (global unless "per edge" is on). */
+  function lookOf(edge) {
+    return settings.lookPerEdge ? settings.zones[edge].look : settings.look;
+  }
+
+  function canUse(zone) {
+    return state.active && settings.zones[zone.edge].enabled && zone.els.length > 0;
+  }
+
+  /**
+   * The pointer "left the document" (relatedTarget null). That happens when it
+   * leaves the window – but ALSO when it moves onto a window-drag area or the
+   * invisible resize border of a non-maximized window, both of which Windows
+   * treats as "outside". Near an edge we count it as leaving the window.
+   */
+  function nearWindowEdge(e) {
+    const m = TIMING.WINDOW_EDGE_MARGIN_PX;
+    return e.clientX <= m || e.clientY <= m || e.clientX >= window.innerWidth - 1 - m || e.clientY >= window.innerHeight - 1 - m;
+  }
+
+  function modifierHeld(e) {
+    switch (settings.instantModifier) {
+      case 'ctrl': return !!e.ctrlKey;
+      case 'alt': return !!e.altKey;
+      case 'shift': return !!e.shiftKey;
+      case 'meta': return !!e.metaKey;
+      default: return false;
+    }
+  }
+
+  /** "250", "250ms", "1.5s", "1,5 s", "17 sek", "2min" → milliseconds (or null if invalid). */
+  function parseDuration(raw, lim) {
+    const m = String(raw).trim().toLowerCase().replace(',', '.')
+      .match(/^(\d+(?:\.\d+)?|\.\d+)\s*(ms|s|sec|secs|seconds?|sek|sekunden?|min|m)?$/);
+    if (!m) return null;
+    let v = parseFloat(m[1]);
+    const unit = m[2] || 'ms';
+    if (unit === 'min' || unit === 'm') v *= 60000;
+    else if (unit !== 'ms') v *= 1000;
+    v = Math.round(v);
+    return v >= lim.min && v <= lim.hardMax ? v : null;
+  }
+
+  /** "3", "3px", "3.4 px" → whole pixels (or null if invalid). */
+  function parsePx(raw, lim) {
+    const m = String(raw).trim().toLowerCase().replace(',', '.').match(/^(\d+(?:\.\d+)?)\s*(px)?$/);
+    if (!m) return null;
+    const v = Math.round(parseFloat(m[1]));
+    return v >= lim.min && v <= lim.hardMax ? v : null;
+  }
+
+  /** "80", "80%", "80 %" → percent (or null if invalid). */
+  function parsePercent(raw, lim) {
+    const m = String(raw).trim().replace(',', '.').match(/^(\d+(?:\.\d+)?)\s*%?$/);
+    if (!m) return null;
+    const v = Math.round(parseFloat(m[1]));
+    return v >= lim.min && v <= lim.hardMax ? v : null;
+  }
+
+  /* ── Colours: what does a toolbar look like on its normal background? ── */
+
+  const colorCtx = (() => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 1;
+    return c.getContext('2d', { willReadFrequently: true });
+  })();
+
+  /** Any CSS colour → {r,g,b,a} (via canvas, so every colour syntax works). null if invalid/empty. */
+  function toRGBA(css) {
+    if (!css) return null;
+    // Exact path for what browsers return from getComputedStyle: rgb()/rgba() (no rounding).
+    const m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i.exec(css.trim());
+    if (m) {
+      let a = m[4] === undefined ? 1 : parseFloat(m[4]);
+      if (m[4] && m[4].endsWith('%')) a /= 100;
+      return { r: +m[1], g: +m[2], b: +m[3], a };
+    }
+    if (!colorCtx) return null;
+    // Anything else (hex, names, color(...)) via canvas – precise enough for opaque colours.
+    const sentinel = '#010203';
+    colorCtx.fillStyle = sentinel;
+    colorCtx.fillStyle = css;
+    if (colorCtx.fillStyle === sentinel && !/^#010203$/i.test(css.trim())) return null;
+    colorCtx.clearRect(0, 0, 1, 1);
+    colorCtx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = colorCtx.getImageData(0, 0, 1, 1).data;
+    return { r, g, b, a: a / 255 };
+  }
+
+  function bgOf(el) { return toRGBA(getComputedStyle(el).backgroundColor); }
+
+  /** A colour from Vivaldi's theme variables (first one that is set). */
+  function themeColor(names) {
+    const vars = browserEl ? getComputedStyle(browserEl) : null;
+    for (const name of names) {
+      const c = vars && toRGBA(vars.getPropertyValue(name).trim());
+      if (c && c.a > 0.5) return { r: c.r, g: c.g, b: c.b, source: `theme ${name}` };
+    }
+    const dark = browserEl && /\b(theme-dark|bg-dark)\b/.test(browserEl.className);
+    return dark ? { r: 43, g: 43, b: 43, source: 'default dark' } : { r: 245, g: 245, b: 245, source: 'default light' };
+  }
+
+  /**
+   * Runs while our overrides are OFF (natural layout): remembers a bar's own
+   * background and whether it contains a big inner part with its own SOLID
+   * background (e.g. the Downloads panel) – we can't make that translucent.
+   */
+  function captureNaturalColors(it) {
+    it.ownBg = bgOf(it.el);
+    it.inner = null;
+    it.clear = [];   // big inner parts with a SEMI-transparent background → cleared, so the tile colour is even
+    const area = it.r.width * it.r.height;
+    const walk = (el, depth) => {
+      for (const ch of [...el.children].slice(0, 40)) {
+        if (it.inner) return;
+        if (ch.classList.contains('sah-tile')) continue;
+        const r = ch.getBoundingClientRect();
+        if (r.width * r.height < area * 0.6) continue;     // only parts that fill most of the bar
+        const c = bgOf(ch);
+        if (c && c.a >= 0.95) { it.inner = { el: ch, color: c, r }; return; }
+        if (c && c.a > 0.01) it.clear.push(ch);
+        if (depth < 3) walk(ch, depth + 1);
+      }
+    };
+    walk(it.el, 1);
+  }
+
+  /*
+   * The colour Vivaldi's OWN auto-hide gives its floating bars – read from
+   * Vivaldi's stylesheets (rules mentioning "auto-hide"), so we match the
+   * theme exactly instead of guessing. Values like var(--colorBgAlphaBlur)
+   * are resolved with a hidden probe element inside #browser.
+   */
+  let vivaldiLook = null;        // { color: {r,g,b,a}, blur, selector } or null
+  let vivaldiRules = [];         // for report()
+
+  function readVivaldiAutoHideLook() {
+    vivaldiRules = [];
+    const found = [];
+    const walk = rules => {
+      for (const r of rules) {
+        if (r.cssRules && r.cssRules.length) walk(r.cssRules);
+        if (!r.selectorText || !r.style || !/auto-?hide/i.test(r.selectorText)) continue;
+        const bg = r.style.getPropertyValue('background-color') || r.style.getPropertyValue('background');
+        const backdrop = r.style.getPropertyValue('backdrop-filter');
+        if (bg || backdrop) found.push({ selector: r.selectorText.slice(0, 160), bg, backdrop });
+      }
+    };
+    for (const sheet of document.styleSheets) {
+      const owner = sheet.ownerNode;
+      if (sheet.disabled || (owner && (owner === dynStyle || /smart-autohide/.test(sheet.href || '')))) continue;
+      try { walk(sheet.cssRules); } catch (err) { /* stylesheet not readable */ }
+    }
+    vivaldiRules = found.slice(0, 30);
+    vivaldiLook = null;
+    if (!found.length || !browserEl) return;
+    const probe = h('div', { class: 'sah-probe', 'aria-hidden': 'true', style: 'position:absolute;visibility:hidden;pointer-events:none;width:1px;height:1px' });
+    browserEl.appendChild(probe);
+    const resolved = [];
+    for (const f of found) {
+      if (!f.bg) continue;
+      probe.style.background = '';
+      probe.style.background = f.bg;
+      const c = bgOf(probe);
+      if (c && c.a > 0.05) {
+        const blur = /blur\(\s*([\d.]+)px/.exec(f.backdrop || '');
+        resolved.push({ color: c, blur: blur ? parseFloat(blur[1]) : null, selector: f.selector, value: f.bg });
+      }
+    }
+    probe.remove();
+    const preferred = /mainbar|toolbar|header|panel|tabbar|tabs-container|bookmark/i;
+    vivaldiLook = resolved.find(r => preferred.test(r.selector)) || resolved[0] || null;
+  }
+
+  /**
+   * The colour of an edge's tile – the same for every edge, like Vivaldi:
+   *  1. a solid inner panel → exactly its colour, shown solid;
+   *  2. the colour Vivaldi's own auto-hide uses (read from its stylesheets);
+   *  3. the theme background colour (--colorBg).
+   */
+  function zoneColor(zone) {
+    const items = zone.items.filter(it => it.sid && it.el.isConnected);
+    if (!items.length) return null;
+    const withInner = items.find(it => it.inner);
+    if (withInner) {
+      const c = withInner.inner.color;
+      return { r: c.r, g: c.g, b: c.b, solid: true, source: `solid inner part of ${withInner.bar.sel}` };
+    }
+    if (vivaldiLook) {
+      const c = vivaldiLook.color;
+      return { r: c.r, g: c.g, b: c.b, solid: false, source: `Vivaldi auto-hide style (${vivaldiLook.value})` };
+    }
+    const c = themeColor(['--colorBg', '--colorBgDark']);
+    return { r: c.r, g: c.g, b: c.b, solid: false, source: c.source };
+  }
+
+  /** Paints an edge's tile (colour × opacity). Cheap; runs on every open (accent colours change per page). */
+  function updateTile(zone) {
+    if (!zone.tile) return;
+    const c = zoneColor(zone);
+    if (!c) return;
+    const alpha = c.solid ? 1 : lookOf(zone.edge).opacity / 100;
+    const css = `rgba(${Math.round(c.r)}, ${Math.round(c.g)}, ${Math.round(c.b)}, ${alpha})`;
+    zone.tile.style.setProperty('--sah-bg', css);
+    zone.colorInfo = { color: css, source: c.source };
+  }
+
+  /* ════════════════════════════════════════════════════════════════════════
+   * 5. SETTINGS: load / sanitize / save / update
+   * ════════════════════════════════════════════════════════════════════════ */
+
+  function clampNumber(v, lim, fallback) {
+    v = Number(v);
+    return Number.isFinite(v) ? Math.min(lim.hardMax, Math.max(lim.min, Math.round(v))) : fallback;
+  }
+
+  /** Accepts anything (old versions, hand-edited JSON …) and returns valid settings. */
+  function sanitize(raw) {
+    const s = clone(DEFAULTS);
+    if (!raw || typeof raw !== 'object') raw = {};   // fresh install: build everything from the defaults
+    for (const k of Object.keys(DEFAULTS)) {
+      if (typeof DEFAULTS[k] === 'boolean' && typeof raw[k] === 'boolean') s[k] = raw[k];
+    }
+    if (MODIFIERS.includes(raw.instantModifier)) s.instantModifier = raw.instantModifier;
+    if (s.instantModifier === 'meta' && detectPlatform() === 'win') s.instantModifier = 'none';
+    // Appearance. Older versions: animationMs/tileGap/tileRadius were global and
+    // opacity/blur lived per edge (0.4) or globally as barOpacity/barBlur (0.3).
+    const rl = raw.look || {};
+    const rtop = (raw.zones && raw.zones.top) || {};
+    const L = DEFAULTS.look;
+    s.look = {
+      opacity: clampNumber(rl.opacity ?? rtop.opacity ?? raw.barOpacity, LIMITS.opacity, L.opacity),
+      blur: clampNumber(rl.blur ?? rtop.blur ?? raw.barBlur, LIMITS.blur, L.blur),
+      animationMs: clampNumber(rl.animationMs ?? raw.animationMs, LIMITS.anim, L.animationMs),
+      gap: clampNumber(rl.gap ?? raw.tileGap, LIMITS.gap, L.gap),
+      radius: clampNumber(rl.radius ?? raw.tileRadius, LIMITS.radius, L.radius),
+    };
+    s.lookPerEdge = typeof raw.lookPerEdge === 'boolean' ? raw.lookPerEdge : DEFAULTS.lookPerEdge;
+
+    s.staleHoverMs = clampNumber(raw.staleHoverMs, LIMITS.stale, DEFAULTS.staleHoverMs);
+    for (const e of EDGES) {
+      const rz = (raw.zones && raw.zones[e]) || {};
+      const dz = DEFAULTS.zones[e];
+      s.zones[e] = {
+        enabled: typeof rz.enabled === 'boolean' ? rz.enabled : dz.enabled,
+        openDelay: clampNumber(rz.openDelay, LIMITS.delay, dz.openDelay),
+        closeDelay: clampNumber(rz.closeDelay, LIMITS.delay, dz.closeDelay),
+        triggerSize: clampNumber(rz.triggerSize, LIMITS.trigger, dz.triggerSize),
+      };
+      const zl = rz.look || {};
+      s.zones[e].look = {
+        opacity: clampNumber(zl.opacity ?? rz.opacity, LIMITS.opacity, s.look.opacity),
+        blur: clampNumber(zl.blur ?? rz.blur, LIMITS.blur, s.look.blur),
+        animationMs: clampNumber(zl.animationMs, LIMITS.anim, s.look.animationMs),
+        gap: clampNumber(zl.gap, LIMITS.gap, s.look.gap),
+        radius: clampNumber(zl.radius, LIMITS.radius, s.look.radius),
+      };
+    }
+    return s;
+  }
+
+  function loadSettings() {
+    try { return sanitize(JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')); }
+    catch (err) { console.warn('[SmartAutoHide] Could not read settings, using defaults.', err); return clone(DEFAULTS); }
+  }
+
+  /*
+   * Settings are GLOBAL: one copy for all Vivaldi windows.
+   *   - chrome.storage.local  = source of truth (shared by all windows, survives updates)
+   *   - localStorage          = synchronous copy for a flicker-free start
+   *   - BroadcastChannel      = instant live updates while you drag a slider
+   *   - chrome.storage.onChanged / 'storage' event / window focus = fallbacks
+   * Every path ends in receiveSettings(), which ignores values it already has.
+   */
+  const chromeStorage = (() => {
+    try { return (window.chrome && chrome.storage && chrome.storage.local) ? chrome.storage.local : null; }
+    catch (err) { return null; }
+  })();
+  const channel = (() => {
+    try { return new BroadcastChannel('smart-autohide-settings'); } catch (err) { return null; }
+  })();
+
+  function queueSave() {
+    const json = JSON.stringify(settings);
+    try { if (channel) channel.postMessage(json); } catch (err) { /* ignore */ }
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      try { localStorage.setItem(STORAGE_KEY, json); }
+      catch (err) { console.warn('[SmartAutoHide] Could not save settings (localStorage).', err); }
+      try { if (chromeStorage) chromeStorage.set({ [STORAGE_KEY]: json }); }
+      catch (err) { console.warn('[SmartAutoHide] Could not save settings (chrome.storage).', err); }
+    }, 200);
+  }
+
+  /** New settings from another window (or storage). */
+  function receiveSettings(raw, source) {
+    let parsed = raw;
+    try { if (typeof raw === 'string') parsed = JSON.parse(raw); } catch (err) { return; }
+    if (!parsed || typeof parsed !== 'object') return;
+    const next = sanitize(parsed);
+    if (JSON.stringify(next) === JSON.stringify(settings)) return;
+    const before = enabledSignature(settings);
+    settings = next;
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch (err) { /* ignore */ }
+    log('settings updated from', source);
+    applyAll(enabledSignature(settings) !== before);
+  }
+
+  /** Re-read the shared copy (startup, window focus). */
+  function pullSettings(source) {
+    if (chromeStorage) {
+      try {
+        chromeStorage.get(STORAGE_KEY, res => {
+          const v = res && res[STORAGE_KEY];
+          if (v) receiveSettings(v, source);
+          else chromeStorage.set({ [STORAGE_KEY]: JSON.stringify(settings) }); // first run: migrate
+        });
+        return;
+      } catch (err) { /* fall through */ }
+    }
+    try { const v = localStorage.getItem(STORAGE_KEY); if (v) receiveSettings(v, source); } catch (err) { /* ignore */ }
+  }
+
+  function wireSettingsSync() {
+    if (channel) channel.onmessage = e => receiveSettings(e.data, 'other window');
+    if (chromeStorage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === 'local' && changes[STORAGE_KEY] && changes[STORAGE_KEY].newValue) {
+          receiveSettings(changes[STORAGE_KEY].newValue, 'chrome.storage');
+        }
+      });
+    }
+    window.addEventListener('storage', e => { if (e.key === STORAGE_KEY && e.newValue) receiveSettings(e.newValue, 'localStorage'); });
+    window.addEventListener('focus', () => pullSettings('window focus'));
+  }
+
+  /** Anything that changes the layout or the generated CSS → needs a rescan. */
+  function enabledSignature(s) {
+    // Opacity alone only recolours the tile (no rescan) – unless it crosses 100 % (blur on/off).
+    return JSON.stringify([s.enabled, ...EDGES.map(e => {
+      const l = s.lookPerEdge ? s.zones[e].look : s.look;
+      return [s.zones[e].enabled, l.blur, l.opacity < 100, l.animationMs, l.gap, l.radius];
+    })]);
+  }
+
+  /** The one way settings are changed: update(s => { s.zones.top.openDelay = 200; }) */
+  function update(mutator) {
+    const before = enabledSignature(settings);
+    const next = clone(settings);
+    mutator(next);
+    settings = sanitize(next);
+    queueSave();
+    applyAll(enabledSignature(settings) !== before);
+  }
+
+  function resetSettings() {
+    update(s => { const d = clone(DEFAULTS); for (const k of Object.keys(d)) s[k] = d[k]; });
+  }
+
+  /** Pushes the current settings into the page (CSS variables, attributes, layout). */
+  function applyAll(rescan) {
+    computeActive();
+    HTML.toggleAttribute('data-sah-debug', !!settings.debug && state.active);
+    for (const e of EDGES) HTML.style.setProperty(`--sah-gap-${e}`, `${lookOf(e).gap}px`);
+    for (const e of EDGES) HTML.style.setProperty(`--sah-trigger-${e}`, `${settings.zones[e].triggerSize}px`);
+    for (const z of ZONES) if (z.state !== 'idle' && !canUse(z)) closeZone(z, true, 'disabled');
+    if (rescan) scan('settings');
+    else for (const z of ZONES) updateTile(z);
+    refreshUIs();
+    queueSettingsSync();
+  }
+
+  /**
+   * The mod is loaded into EVERY Vivaldi window, including a separate settings
+   * window. Only real browser windows (tabs, panels or an address field) get
+   * auto-hide; elsewhere we only show the settings.
+   */
+  function isBrowserWindow() {
+    return !!document.querySelector('#tabs-container, .tab-strip, #panels-container, .UrlBar-AddressField');
+  }
+
+  function computeActive() {
+    PLATFORM = detectPlatform();
+    state.nativeActive = detectNativeAutoHide();
+    state.browserWindow = isBrowserWindow();
+    state.active = !!settings.enabled && !state.nativeActive && state.browserWindow;
+  }
+
+  /** Vivaldi marks its own auto-hide state on #browser (e.g. "auto-hide-off"). */
+  function detectNativeAutoHide() {
+    if (!browserEl) return false;
+    return [...browserEl.classList].some(c => c.startsWith('auto-hide') && c !== 'auto-hide-off');
+  }
+
+  /* ════════════════════════════════════════════════════════════════════════
+   * 6. LAYOUT: find bars, assign edges, take them out of the flow
+   * ════════════════════════════════════════════════════════════════════════ */
+
+  function refreshBrowserEl() {
+    if (browserEl && browserEl.isConnected) return true;
+    browserEl = document.getElementById('browser');
+    if (!browserEl) return false;
+    if (browserClassObserver) {
+      browserClassObserver.disconnect();
+      browserClassObserver.observe(browserEl, { attributes: true, attributeFilter: ['class'] });
+    }
+    return true;
+  }
+
+  function layoutSignature() {
+    return browserEl ? [...browserEl.classList].filter(c => !VOLATILE_BROWSER_CLASSES.has(c)).sort().join(' ') : '';
+  }
+
+  /** Which edge does a toolbar belong to? Horizontal bars → top/bottom, vertical → left/right. */
+  function classify(r, vw, vh) {
+    if (r.width >= r.height) return (r.top + r.height / 2) < vh / 2 ? 'top' : 'bottom';
+    return (r.left + r.width / 2) < vw / 2 ? 'left' : 'right';
+  }
+
+  /**
+   * Where a bar sits while it is an overlay ("target rect", viewport px):
+   *  - its natural spot, moved `gap` px away from the window edges (floating tile),
+   *  - side bars span the full height when the top/bottom bars are auto-hidden too –
+   *    like Vivaldi, only one edge is ever open at a time, so they never collide.
+   */
+  function targetRect(edge, r, vw, vh, hidden) {
+    const g = lookOf(edge).gap;
+    let { left, top, right, bottom } = r;
+    if (edge === 'top' || edge === 'bottom') {
+      if (left <= 1) left = g;
+      if (right >= vw - 1) right = vw - g;
+      const dy = edge === 'top' ? g : -g;
+      top += dy; bottom += dy;
+    } else {
+      if (hidden.top || top <= 1) top = g;
+      if (hidden.bottom || bottom >= vh - 1) bottom = vh - g;
+      const dx = edge === 'left' ? g : -g;
+      left += dx; right += dx;
+    }
+    return { left, top, right, bottom, width: right - left, height: bottom - top };
+  }
+
+  /** Distance of a target rect from its window edge (used to slide it fully off-screen). */
+  function edgeOffset(edge, T, vw, vh) {
+    return { top: T.top, bottom: vh - T.bottom, left: T.left, right: vw - T.right }[edge];
+  }
+
+  /**
+   * First attempt: pin with insets, so the bar keeps stretching along its edge and
+   * its own size (e.g. a resizable tab bar) can still change.
+   */
+  function insetGeometry(edge, T, vw, vh) {
+    const g = { offset: edgeOffset(edge, T, vw, vh) };
+    if (edge === 'top' || edge === 'bottom') {
+      Object.assign(g, { left: T.left, right: vw - T.right, width: 'auto' });
+      if (edge === 'top') Object.assign(g, { top: T.top, bottom: 'auto' });
+      else Object.assign(g, { bottom: vh - T.bottom, top: 'auto' });
+    } else {
+      Object.assign(g, { top: T.top, bottom: vh - T.bottom, height: 'auto' });
+      if (edge === 'left') Object.assign(g, { left: T.left, right: 'auto' });
+      else Object.assign(g, { right: vw - T.right, left: 'auto' });
+    }
+    return g;
+  }
+
+  /** Fallback when insets did not produce the target rect: fixed position and size. */
+  function explicitGeometry(T, offset) {
+    return { top: T.top, left: T.left, right: 'auto', bottom: 'auto', width: T.width, height: T.height, offset };
+  }
+
+  const px = v => `${Math.round(v * 100) / 100}px`;
+
+  /**
+   * Corner radii of an edge's tile [top-left, top-right, bottom-right, bottom-left].
+   * A corner is never rounder than its distance from the window edges, so a tile
+   * with gap 0 is really flush with the edge it comes from (and only its inner
+   * corners are round).
+   */
+  function tileRadii(U, vw, vh, R) {
+    const cap = (a, b) => Math.max(0, Math.min(R, Math.max(a, b)));
+    const dt = U.top, dl = U.left, dr = vw - U.right, db = vh - U.bottom;
+    return [cap(dt, dl), cap(dt, dr), cap(db, dr), cap(db, dl)];
+  }
+
+  /**
+   * The bars of one edge form ONE tile: each bar only gets the tile corners it
+   * owns (first bar = closest to the window edge) and inner borders between
+   * stacked bars are hidden.
+   */
+  function cornerStyle(edge, idx, count, radii) {
+    const first = idx === 0;
+    const last = idx === count - 1;
+    const c = [0, 0, 0, 0];
+    const own = (...ix) => { for (const i of ix) c[i] = radii[i]; };
+    if (count === 1) own(0, 1, 2, 3);
+    else if (edge === 'top')    { if (first) own(0, 1); if (last) own(2, 3); }
+    else if (edge === 'bottom') { if (first) own(2, 3); if (last) own(0, 1); }
+    else if (edge === 'left')   { if (first) own(0, 3); if (last) own(1, 2); }
+    else if (edge === 'right')  { if (first) own(1, 2); if (last) own(0, 3); }
+    const decl = [`border-radius:${c.map(px).join(' ')} !important`];
+    const innerSide = { top: ['top', 'bottom'], bottom: ['bottom', 'top'], left: ['left', 'right'], right: ['right', 'left'] }[edge];
+    if (!first) decl.push(`border-${innerSide[0]}-color:transparent !important`);
+    if (!last) decl.push(`border-${innerSide[1]}-color:transparent !important`);
+    return { decl, corners: c };
+  }
+
+  /** A solid inner part (panel) gets the tile corners it touches – otherwise it pokes out square. */
+  function innerCorners(it) {
+    if (!it.inner) return null;
+    const r = it.r, cr = it.inner.r;
+    const near = (a, b) => Math.abs(a - b) <= 1.5;
+    const T = near(cr.top, r.top), B = near(cr.bottom, r.bottom), Lf = near(cr.left, r.left), Rt = near(cr.right, r.right);
+    const k = it.cornerValues;
+    return [T && Lf ? k[0] : 0, T && Rt ? k[1] : 0, B && Rt ? k[2] : 0, B && Lf ? k[3] : 0];
+  }
+
+  function ruleFor(it, look, slide) {
+    const g = it.geom;
+    const decl = [];
+    for (const k of ['top', 'right', 'bottom', 'left', 'width', 'height']) {
+      if (k in g) decl.push(`${k}:${g[k] === 'auto' ? 'auto' : px(g[k])} !important`);
+    }
+    decl.push(`--sah-slide:${px(slide)}`, `--sah-anim:${look.animationMs}ms`);
+    decl.push(...it.cornerDecl);
+    const rules = [`html[data-sah-active] [data-sah-id="${it.sid}"]{${decl.join(';')}}`];
+    const ic = innerCorners(it);
+    if (ic) rules.push(`html[data-sah-active] [data-sah-inner="${it.sid}"]{border-radius:${ic.map(px).join(' ')} !important}`);
+    return rules.join('\n');
+  }
+
+  function tileRule(z, look) {
+    const U = z.tileGeom;
+    // !important everywhere: the tile lives inside Vivaldi's DOM and must not pick up Vivaldi's styles.
+    const decl = [`top:${px(U.top)} !important`, `left:${px(U.left)} !important`, `width:${px(U.width)} !important`,
+      `height:${px(U.height)} !important`, `--sah-slide:${px(z.slide)}`, `--sah-anim:${look.animationMs}ms`,
+      `border-radius:${z.radii.map(px).join(' ')} !important`];
+    // Frosted glass – only when translucent (backdrop-filter has a small GPU cost).
+    decl.push(!z.solid && look.blur > 0 && look.opacity < 100
+      ? `backdrop-filter:blur(${look.blur}px) saturate(1.4) !important` : 'backdrop-filter:none !important');
+    return `html[data-sah-active] .sah-tile[data-sah-tile="${z.edge}"]{${decl.join(';')}}`;
+  }
+
+  /*
+   * Vivaldi leaves a few px between the web page and the panel strip (and
+   * sometimes other bars). With those bars floating as overlays the margin
+   * shows up as a dark strip at the window edge. On auto-hidden edges we let
+   * the page reach the window edge (only while the mod is active).
+   */
+  let flushRules = [];
+  let pageInsets = null;
+
+  function flushPage(vw, vh) {
+    flushRules = [];
+    for (const el of document.querySelectorAll('[data-sah-flush]')) el.removeAttribute('data-sah-flush');
+    writeRules();
+    const views = [...document.querySelectorAll('#webview-container webview')]
+      .map(el => ({ el, r: el.getBoundingClientRect() }))
+      .filter(v => v.r.width > 0 && v.r.height > 0)
+      .sort((a, b) => b.r.width * b.r.height - a.r.width * a.r.height);
+    if (!views.length) { pageInsets = null; return; }
+    const { el: wv, r } = views[0];
+    const gaps = { top: r.top, left: r.left, right: vw - r.right, bottom: vh - r.bottom };
+    pageInsets = Object.fromEntries(EDGES.map(e => [e, Math.round(gaps[e] * 10) / 10]));
+    const sides = EDGES.filter(e => canUse(zones[e]) && gaps[e] > 0.5 && gaps[e] <= 24);
+    if (!sides.length) return;
+    const container = document.getElementById('webview-container');
+    let n = 0;
+    for (let node = wv; node && node.nodeType === 1; node = node.parentElement) {
+      const cs = getComputedStyle(node);
+      const decl = [];
+      for (const side of sides) {
+        for (const prop of [`margin-${side}`, `padding-${side}`, `border-${side}-width`]) {
+          if (parseFloat(cs.getPropertyValue(prop)) > 0) decl.push(`${prop}:0 !important`);
+        }
+      }
+      if (decl.length) {
+        const id = String(++n);
+        node.setAttribute('data-sah-flush', id);
+        flushRules.push(`html[data-sah-active] [data-sah-flush="${id}"]{${decl.join(';')}}`);
+      }
+      if (node === container || !container) break;
+    }
+    if (flushRules.length) {
+      writeRules();
+      const after = wv.getBoundingClientRect();
+      pageInsets = { top: after.top, left: after.left, right: vw - after.right, bottom: vh - after.bottom };
+      log('page made flush with the window edge on', sides.join(', '));
+    }
+  }
+
+  function writeRules() {
+    const css = [...flushRules];
+    for (const z of ZONES) {
+      const look = lookOf(z.edge);
+      for (const it of z.items) if (it.sid) css.push(ruleFor(it, look, z.slide));
+      if (z.tileGeom) css.push(tileRule(z, look));
+    }
+    dynStyle.textContent = css.join('\n');
+  }
+
+  /* ── The tile: ONE background element per edge behind its bars ─────────
+   * Painting each bar separately leaves a visible seam where two blurred
+   * backgrounds meet. The tile sits right before the edge's first bar (same
+   * stacking context, one z-index below), so it is always directly behind them.
+   */
+  function syncTiles() {
+    for (const z of ZONES) {
+      const first = z.items.find(it => it.sid);
+      if (!first) {
+        if (z.tile) { z.tile.remove(); z.tile = null; }
+        z.tileGeom = null;
+        continue;
+      }
+      if (!z.tile) z.tile = h('div', { class: 'sah-tile', 'data-sah-tile': z.edge, 'aria-hidden': 'true' });
+      if (z.tile.parentElement !== first.el.parentElement) first.el.before(z.tile);
+    }
+  }
+
+  function rectsDiffer(a, b) {
+    return Math.abs(a.left - b.left) > 1 || Math.abs(a.top - b.top) > 1 ||
+      Math.abs(a.width - b.width) > 1 || Math.abs(a.height - b.height) > 1;
+  }
+
+  /**
+   * Measures Vivaldi's natural layout and (re)builds our overlay geometry.
+   * All measuring happens synchronously in one task, so nothing flickers.
+   */
+  function scan(why) {
+    clearTimeout(scanTimer);
+    scanTimer = 0;
+    if (!refreshBrowserEl() || !dynStyle) return;
+    scanTimes.push(Date.now());
+    lastLayoutSig = layoutSignature();
+    const wasActive = state.active;
+    computeActive();
+    if (wasActive !== state.active) {
+      HTML.toggleAttribute('data-sah-debug', !!settings.debug && state.active);
+      for (const z of ZONES) if (z.state !== 'idle' && !state.active) closeZone(z, true, 'mod inactive');
+    }
+
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    // 1) Natural layout: switch our overlay off (no transitions) and measure.
+    HTML.setAttribute('data-sah-notransition', '');
+    HTML.removeAttribute('data-sah-active');
+
+    const found = [];
+    const allCandidates = [];          // also the invisible ones – we watch them for size changes
+    const seen = [];
+    for (const bar of BARS) {
+      for (const el of document.querySelectorAll(bar.sel)) {
+        if (el.closest('.sah-settings, .sah-backdrop')) continue;
+        const r = el.getBoundingClientRect();
+        allCandidates.push(el);
+        const visible = r.width >= 2 && r.height >= 2;
+        seen.push({ sel: bar.sel, rect: [r.left, r.top, r.width, r.height].map(Math.round).join(','), visible });
+        if (visible) found.push({ el, bar, r });
+      }
+    }
+    const items = found.filter(f => !found.some(o => o !== f && o.el.contains(f.el)));
+    lastCandidates = seen.map(c => {
+      const it = items.find(i => i.bar.sel === c.sel);
+      return { ...c, edge: it ? classify(it.r, vw, vh) : (c.visible ? 'nested' : 'too small') };
+    });
+
+    for (const z of ZONES) { z.items = []; z.els = []; }
+    for (const it of items) {
+      const z = zones[classify(it.r, vw, vh)];
+      z.items.push(it);
+      z.els.push(it.el);
+    }
+
+    // Order the bars of each edge from the window edge inwards (for the tile corners).
+    const distance = (edge, r) => ({ top: r.top, bottom: vh - r.bottom, left: r.left, right: vw - r.right }[edge]);
+    for (const z of ZONES) z.items.sort((a, b) => distance(z.edge, a.r) - distance(z.edge, b.r));
+    for (const it of items) captureNaturalColors(it);   // our overrides are off right now
+    readVivaldiAutoHideLook();
+
+    // 2) Tag bars of usable edges and write their geometry rules.
+    const hidden = { top: canUse(zones.top), bottom: canUse(zones.bottom) };
+    const tagged = new Set();
+    let n = 0;
+    const taggedInner = new Set();
+    for (const z of ZONES) {
+      z.tileGeom = null;
+      z.solid = false;
+      if (!canUse(z)) continue;
+      for (const it of z.items) {
+        it.sid = String(++n);
+        it.T = targetRect(z.edge, it.r, vw, vh, hidden);
+        it.geom = insetGeometry(z.edge, it.T, vw, vh);
+      }
+      // The tile = union of the bars' target rects.
+      const U = z.items.reduce((u, it) => ({
+        left: Math.min(u.left, it.T.left), top: Math.min(u.top, it.T.top),
+        right: Math.max(u.right, it.T.right), bottom: Math.max(u.bottom, it.T.bottom),
+      }), { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity });
+      if (z.edge === 'top') U.bottom += TILE_INNER_PAD.top;
+      if (z.edge === 'bottom') U.top -= TILE_INNER_PAD.bottom;
+      U.width = U.right - U.left;
+      U.height = U.bottom - U.top;
+      U.offset = edgeOffset(z.edge, U, vw, vh);
+      z.tileGeom = U;
+      // Bars and tile of an edge slide the SAME distance (tile size + gap), so they
+      // move as one rigid block – otherwise they drift apart during the animation.
+      z.slide = U.offset + (z.edge === 'top' || z.edge === 'bottom' ? U.height : U.width) + 4;
+      z.radii = tileRadii(U, vw, vh, lookOf(z.edge).radius);
+      z.solid = z.items.some(it => it.inner);
+      z.items.forEach((it, idx) => {
+        const cs = cornerStyle(z.edge, idx, z.items.length, z.radii);
+        it.cornerDecl = cs.decl;
+        it.cornerValues = cs.corners;
+        it.el.setAttribute('data-sah-zone', z.edge);
+        it.el.setAttribute('data-sah-id', it.sid);
+        tagged.add(it.el);
+        if (it.inner) { it.inner.el.setAttribute('data-sah-inner', it.sid); taggedInner.add(it.inner.el); }
+        for (const el of it.clear) { el.setAttribute('data-sah-clear', ''); taggedInner.add(el); }
+      });
+    }
+    for (const el of document.querySelectorAll('[data-sah-inner], [data-sah-clear]')) {
+      if (!taggedInner.has(el)) { el.removeAttribute('data-sah-inner'); el.removeAttribute('data-sah-clear'); }
+    }
+    syncTiles();
+    for (const el of document.querySelectorAll('[data-sah-zone]')) {
+      if (!tagged.has(el)) { el.removeAttribute('data-sah-zone'); el.removeAttribute('data-sah-id'); }
+    }
+    writeRules();
+
+    // 3) Activate and verify that every bar sits exactly at its target rect.
+    if (tagged.size) {
+      HTML.setAttribute('data-sah-active', '');
+      HTML.setAttribute('data-sah-measuring', ''); // transform: none while measuring
+      const taggedItems = items.filter(it => it.sid);
+      const wrong = taggedItems.filter(it => rectsDiffer(it.el.getBoundingClientRect(), it.T));
+      if (wrong.length) {
+        for (const it of wrong) it.geom = explicitGeometry(it.T, it.geom.offset);
+        writeRules();
+        // A positioned ancestor can shift "fixed" elements → correct by the measured delta.
+        let again = false;
+        for (const it of wrong) {
+          const a = it.el.getBoundingClientRect();
+          const dx = a.left - it.T.left;
+          const dy = a.top - it.T.top;
+          if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) { it.geom.left -= dx; it.geom.top -= dy; again = true; }
+        }
+        if (again) writeRules();
+        log('explicit geometry used for', wrong.map(it => it.bar.sel).join(', '));
+      }
+      // Same check for the tiles (a positioned parent would shift them too).
+      let tileFix = false;
+      for (const z of ZONES) {
+        if (!z.tile || !z.tileGeom) continue;
+        const a = z.tile.getBoundingClientRect();
+        const dx = a.left - z.tileGeom.left;
+        const dy = a.top - z.tileGeom.top;
+        if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+          z.tileGeom = { ...z.tileGeom, left: z.tileGeom.left - dx, top: z.tileGeom.top - dy };
+          tileFix = true;
+        }
+      }
+      if (tileFix) writeRules();
+      flushPage(vw, vh);
+      HTML.removeAttribute('data-sah-measuring');
+    } else {
+      flushRules = [];
+      for (const el of document.querySelectorAll('[data-sah-flush]')) el.removeAttribute('data-sah-flush');
+      writeRules();
+    }
+
+    void HTML.offsetWidth; // flush styles while transitions are still disabled
+    requestAnimationFrame(() => requestAnimationFrame(() => HTML.removeAttribute('data-sah-notransition')));
+
+    for (const z of ZONES) updateTile(z);
+    syncStrips();
+    observeBars(allCandidates);
+    refreshUIs();
+    log('scan', why || '', Object.fromEntries(EDGES.map(e => [e, zones[e].items.map(i => i.bar.sel).join(' + ') || '–'])));
+  }
+
+  function queueScan(why) {
+    const now = Date.now();
+    scanTimes = scanTimes.filter(ts => now - ts < 3000);
+    const throttled = scanTimes.length > 20;
+    if (throttled && scanTimes.length === 21) {
+      console.warn('[SmartAutoHide] Many layout rescans – throttling. Please report this (see tools/diagnose.js).');
+    }
+    clearTimeout(scanTimer);
+    scanTimer = setTimeout(() => scan(why), throttled ? 2000 : TIMING.SCAN_DEBOUNCE_MS);
+  }
+
+  /** Vivaldi sometimes renders a bar first and sizes it a moment later → look again. */
+  function followUpScans(why) {
+    for (const ms of TIMING.FOLLOW_UP_SCANS_MS) setTimeout(() => scan(`${why} +${ms}ms`), ms);
+  }
+
+  /* Rescan when a bar changes size (bookmarks bar toggled, tab bar resized …). */
+  const roSizes = new WeakMap();
+  let observedBars = new Set();
+  const resizeObserver = new ResizeObserver(entries => {
+    let changed = false;
+    for (const en of entries) {
+      const { width, height } = en.contentRect;
+      const prev = roSizes.get(en.target);
+      roSizes.set(en.target, { width, height });
+      if (prev && (Math.abs(prev.width - width) > 1 || Math.abs(prev.height - height) > 1)) changed = true;
+    }
+    if (changed) queueScan('bar size changed');
+  });
+
+  function observeBars(elements) {
+    const next = new Set(elements);
+    for (const el of observedBars) if (!next.has(el)) resizeObserver.unobserve(el);
+    for (const el of next) {
+      if (observedBars.has(el)) continue;
+      // ResizeObserver sends no first notification for 0×0 elements – remember them as 0×0 so
+      // that growing later (Vivaldi sizing a bar after rendering it) counts as a change.
+      const r = el.getBoundingClientRect();
+      if (!roSizes.has(el) && (r.width < 2 || r.height < 2)) roSizes.set(el, { width: 0, height: 0 });
+      resizeObserver.observe(el);
+    }
+    observedBars = next;
+  }
+
+  /* ════════════════════════════════════════════════════════════════════════
+   * 7. TRIGGER STRIPS (the invisible hover zones at the window edges)
+   * ════════════════════════════════════════════════════════════════════════ */
+
+  function createStrip(zone) {
+    const s = h('div', { class: 'sah-strip', 'data-edge': zone.edge, 'aria-hidden': 'true' });
+    s.addEventListener('pointerenter', e => { if (!zone.requireMove) arm(zone, e); });
+    s.addEventListener('pointermove', e => {
+      if (zone.requireMove) {
+        if (!e.movementX && !e.movementY) return;   // synthetic move after a layout change
+        zone.requireMove = false;
+      }
+      if (zone.state === 'idle') arm(zone, e);
+      else if (zone.state === 'armed' && modifierHeld(e)) openZone(zone, 'modifier');
+    });
+    s.addEventListener('pointerleave', e => {
+      // Leaving the document over the window border is handled centrally (onEdgeExit):
+      // at the top of a maximized window that means "pressed against the edge", not "gone".
+      if (!e.relatedTarget) return;
+      disarm(zone);
+    });
+    s.addEventListener('pointerdown', e => {
+      if (e.button === 0 && settings.clickEdgeOpensNow) { e.preventDefault(); openZone(zone, 'edge click'); }
+    });
+    s.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); openDialog(); });
+    return s;
+  }
+
+  function syncStrips() {
+    for (const z of ZONES) {
+      const want = canUse(z);
+      if (want && !z.strip) {
+        z.strip = createStrip(z);
+        document.body.appendChild(z.strip);
+      } else if (!want && z.strip) {
+        z.strip.remove();
+        z.strip = null;
+        if (z.state !== 'idle') closeZone(z, true, 'edge unavailable');
+      }
+    }
+  }
+
+  /* ════════════════════════════════════════════════════════════════════════
+   * 8. STATE MACHINE (per edge)
+   * ════════════════════════════════════════════════════════════════════════ */
+
+  function setOpenAttr(zone, open) {
+    const attr = `data-sah-${zone.edge}`;
+    if (open) HTML.setAttribute(attr, 'open'); else HTML.removeAttribute(attr);
+    zone.strip?.classList.toggle('sah-open', open); // debug colours: armed = yellow, open = green
+  }
+
+  function clearTimer(zone) {
+    if (zone.timer) { clearTimeout(zone.timer); zone.timer = 0; }
+  }
+
+  /** Mouse entered the trigger strip → start the open delay. */
+  function arm(zone, e) {
+    if (!canUse(zone) || Date.now() < zone.suppressUntil) return;
+    if (zone.state === 'open') return;
+    if (zone.state === 'closing') { openZone(zone, 're-entered'); return; }
+    // "Only while the key is held": without the key nothing happens (window-frame events carry no key info).
+    if (settings.requireModifier && settings.instantModifier !== 'none' && !(e && modifierHeld(e))) return;
+    if (e && modifierHeld(e)) { openZone(zone, 'modifier'); return; }
+    if (zone.state === 'armed') return;
+    const delay = settings.zones[zone.edge].openDelay;
+    if (delay <= 0) { openZone(zone, 'no delay'); return; }
+    zone.state = 'armed';
+    zone.strip?.classList.add('sah-armed');
+    zone.timer = setTimeout(() => {
+      zone.timer = 0;
+      if (zone.state === 'armed') openZone(zone, `rested ${delay}ms`);
+    }, delay);
+    startWatchdog();
+    log(zone.edge, 'armed', `${delay}ms`);
+  }
+
+  /** Mouse left the strip before the delay ran out → it was just passing by. */
+  function disarm(zone) {
+    if (zone.state !== 'armed') return;
+    clearTimer(zone);
+    zone.state = 'idle';
+    zone.strip?.classList.remove('sah-armed');
+    log(zone.edge, 'cancelled (just passing by)');
+  }
+
+  function openZone(zone, why) {
+    if (!canUse(zone)) return;
+    clearTimer(zone);
+    zone.strip?.classList.remove('sah-armed');
+    if (zone.state !== 'open') {
+      zone.openedAt = Date.now();
+      // While the bar is still sliding in it isn't under the mouse yet: keep the trigger strip
+      // at full size until the animation is done, or "mouse left the strip" would close it again.
+      const anim = lookOf(zone.edge).animationMs;
+      if (zone.strip) {
+        zone.strip.classList.add('sah-opening');
+        clearTimeout(zone.openingTimer);
+        zone.openingTimer = setTimeout(() => zone.strip && zone.strip.classList.remove('sah-opening'), anim + 50);
+      }
+      updateTile(zone); // the theme can change → refresh on every open
+      log(zone.edge, 'open', why);
+    }
+    zone.state = 'open';
+    setOpenAttr(zone, true);
+    // Like Vivaldi: only one edge at a time (side bars use the full height and would overlap).
+    {
+      for (const o of ZONES) {
+        if (o === zone || o.state === 'idle') continue;
+        if (o.state === 'armed') disarm(o); else closeZone(o, true, `${zone.edge} opened`, true);
+      }
+    }
+    startWatchdog();
+  }
+
+  /** Ask to close after `delay` ms. Guards (hover, typing, menus) can veto. */
+  function requestClose(zone, delay, why) {
+    if (zone.state === 'armed') { disarm(zone); return; }
+    if (zone.state !== 'open' && zone.state !== 'closing') return;
+    if (shouldStayOpen(zone)) {
+      if (zone.state === 'closing') { clearTimer(zone); zone.state = 'open'; }
+      return;
+    }
+    if (delay <= 0) { closeZone(zone, false, why); return; }
+    if (zone.state === 'closing' && zone.timer) return; // already counting down
+    zone.state = 'closing';
+    zone.timer = setTimeout(() => { zone.timer = 0; closeZone(zone, false, why); }, delay);
+  }
+
+  /**
+   * Close now. `force` skips the guards (used for Esc, blur, page click …) and
+   * briefly ignores the edge afterwards – unless `noCooldown` (another edge opened).
+   */
+  function closeZone(zone, force, why, noCooldown = false) {
+    if (!force && shouldStayOpen(zone)) {
+      clearTimer(zone);
+      if (zone.state === 'closing') zone.state = 'open';
+      return;
+    }
+    clearTimer(zone);
+    const wasOpen = zone.state === 'open' || zone.state === 'closing';
+    zone.state = 'idle';
+    zone.holdUntil = 0;
+    zone.holdReason = '';
+    zone.strip?.classList.remove('sah-armed', 'sah-opening');
+    clearTimeout(zone.openingTimer);
+    setOpenAttr(zone, false);
+    if (force && !noCooldown) zone.suppressUntil = Date.now() + TIMING.FORCED_CLOSE_COOLDOWN_MS;
+    if (zone.staleSuspected) { zone.requireMove = true; zone.staleSuspected = false; }
+    zone.lastStayReason = '';
+    if (wasOpen) log(zone.edge, 'closed', why);
+  }
+
+  function closeAll(force, why) {
+    for (const z of ZONES) {
+      if (z.state === 'idle') continue;
+      if (force) closeZone(z, true, why); else requestClose(z, 0, why);
+    }
+  }
+
+  /** Re-check an open bar (e.g. after focus left it). */
+  function evaluate(zone) {
+    if (zone.state !== 'open' && zone.state !== 'closing') return;
+    if (shouldStayOpen(zone)) {
+      if (zone.state === 'closing') { clearTimer(zone); zone.state = 'open'; }
+    } else {
+      requestClose(zone, settings.zones[zone.edge].closeDelay, 'evaluate');
+    }
+  }
+
+  /* ── Guards ──────────────────────────────────────────────────────────── */
+
+  function isHovered(zone) {
+    // While open, the strip covers the gap between window edge and floating tile → counts as the bar.
+    return zone.els.some(el => el.isConnected && el.matches(':hover')) || !!(zone.strip && zone.strip.matches(':hover'));
+  }
+
+  /**
+   * "Typing" = a text field inside the bar has focus AND a key was pressed
+   * recently. Merely having focus in the address bar is NOT enough – that is
+   * a classic reason for a bar getting stuck.
+   * A focused web panel (a <webview> inside the panel bar) counts as typing.
+   */
+  function isTyping(zone) {
+    if (!settings.keepOpenWhileTyping) return false;
+    const a = document.activeElement;
+    if (!a || !zone.els.some(el => el.contains(a))) return false;
+    if (a.tagName === 'WEBVIEW') return true;
+    if (!isTextEntry(a)) return false;
+    return Date.now() - Math.max(lastKeyAt, focusAt) < TIMING.TYPING_IDLE_MS;
+  }
+
+  /**
+   * Why must this bar stay open? '' = it may close.
+   * The anti-stuck timeout distrusts the browser's hover state when the mouse
+   * has not moved for a long time: if the browser never told us that the mouse
+   * left the bar (the classic "stuck" case), we would otherwise wait forever.
+   */
+  function stayReason(zone, ignoreHover = false) {
+    const now = Date.now();
+    if (zone.holdUntil > now) return `hold:${zone.holdReason}`;
+    if (isTyping(zone)) return 'typing';
+    if (!ignoreHover && isHovered(zone)) {
+      const stale = settings.staleHoverMs > 0 && now - Math.max(lastUiPointerAt, zone.openedAt) > settings.staleHoverMs;
+      if (!stale) return 'hover';
+      zone.staleSuspected = true;
+    }
+    return '';
+  }
+
+  function shouldStayOpen(zone, ignoreHover = false) {
+    return stayReason(zone, ignoreHover) !== '';
+  }
+
+  function hold(zone, reason, ms) {
+    const now = Date.now();
+    zone.holdUntil = now + ms;
+    zone.holdReason = reason;
+    zone.holdStart = now;
+    startWatchdog();
+  }
+
+  function releaseHolds(reason) {
+    for (const z of ZONES) if (z.holdUntil && z.holdReason === reason) releaseHold(z);
+  }
+
+  function releaseHold(zone) {
+    zone.holdUntil = 0;
+    zone.holdReason = '';
+    evaluate(zone);
+  }
+
+  /* ── Watchdog: closes bars whose "mouse left" event got lost ────────── */
+
+  function startWatchdog() {
+    if (!watchdog) watchdog = setInterval(tick, TIMING.WATCHDOG_MS);
+  }
+
+  function tick() {
+    const now = Date.now();
+    let busy = false;
+    for (const z of ZONES) {
+      if (z.state === 'idle') continue;
+      busy = true;
+      const reason = stayReason(z);
+      if (reason !== z.lastStayReason) {
+        if (z.state !== 'armed') log(z.edge, 'stays open because:', reason || '(nothing \u2013 may close)', z.staleSuspected ? '[mouse idle \u2192 anti-stuck]' : '');
+        z.lastStayReason = reason;
+      }
+      if (z.state === 'open' && now - z.openedAt > TIMING.OPEN_GRACE_MS + lookOf(z.edge).animationMs && !reason) {
+        requestClose(z, settings.zones[z.edge].closeDelay, z.staleSuspected ? 'anti-stuck timeout' : 'watchdog');
+      } else if (z.state === 'closing' && reason) {
+        clearTimer(z);
+        z.state = 'open';
+      }
+    }
+    if (!busy) { clearInterval(watchdog); watchdog = 0; }
+  }
+
+  /* ── The pointer left the document at a window edge ─────────────────────
+   *
+   * The operating system treats the outermost pixel row of a window (and the resize border
+   * of a non-maximized window) as window FRAME. Moving there looks exactly like
+   * "the mouse left the window" to us. So we decide by edge:
+   *
+   *  - "wall": an edge the mouse cannot cross (top of a maximized window; all
+   *    sides on a single monitor). The user is pressing against the screen
+   *    border → treat it as being ON that edge (arm / keep open).
+   *  - other edges of a maximized window: the mouse went to another monitor
+   *    → leave immediately.
+   *  - normal (non-maximized) window: probably the resize border → wait a
+   *    moment; if the mouse does not come back, it really left.
+   */
+
+  function isFullscreen() {
+    return (!!browserEl && /\b(fullscreen|isFullscreen)\b/.test(browserEl.className)) ||
+      (window.innerWidth >= screen.width && window.innerHeight >= screen.height);
+  }
+
+  function isMaximized() {
+    return isFullscreen() || (!!browserEl && /\bmaximized\b/.test(browserEl.className));
+  }
+
+  /**
+   * Can the mouse NOT go any further across this edge?
+   *  - top: only if nothing sits above the window – not on macOS (menu bar) unless in
+   *    fullscreen, not with a top taskbar/panel (Windows, GNOME …) – screen.availTop tells us;
+   *  - left/right: only on a single monitor;
+   *  - bottom: never assumed (taskbars and docks usually live there).
+   */
+  function isWall(edge) {
+    if (!isMaximized()) return false;
+    if (edge === 'top') {
+      if (PLATFORM === 'mac') return isFullscreen();
+      return isFullscreen() || (screen.availTop || 0) <= 0;
+    }
+    if (edge === 'bottom') return false;
+    return screen.isExtended === false;
+  }
+
+  function edgeDistance(edge, e) {
+    return { top: e.clientY, bottom: window.innerHeight - 1 - e.clientY, left: e.clientX, right: window.innerWidth - 1 - e.clientX }[edge];
+  }
+
+  /** How close the mouse must stay to an armed edge (its trigger zone + some slack for the window frame). */
+  function armReach(zone) {
+    return settings.zones[zone.edge].triggerSize + TIMING.ENTRY_SLACK_PX;
+  }
+
+  function nearestEdgeWithin(e) {
+    let best = null;
+    for (const z of ZONES) {
+      if (!canUse(z)) continue;
+      const d = edgeDistance(z.edge, e);
+      if (d <= armReach(z) && (!best || d < best.d)) best = { z, d };
+    }
+    return best ? best.z : null;
+  }
+
+  function exitEdgeOf(e) {
+    const d = { top: e.clientY, bottom: window.innerHeight - 1 - e.clientY, left: e.clientX, right: window.innerWidth - 1 - e.clientX };
+    return EDGES.reduce((a, b) => (d[a] <= d[b] ? a : b));
+  }
+
+  let frameTimer = 0;
+
+  function onEdgeExit(e, from) {
+    const edge = exitEdgeOf(e);
+    if (isWall(edge)) {
+      const zone = zones[edge];
+      if (canUse(zone)) {
+        if (zone.state === 'idle') arm(zone, null);
+        else if (zone.state === 'closing') openZone(zone, 'back at the edge');
+        hold(zone, 'wall', settings.staleHoverMs || TIMING.NC_HOLD_FALLBACK_MS);
+      }
+      if (from && from !== zone) requestClose(from, settings.zones[from.edge].closeDelay, 'mouse left');
+      log(edge, 'pointer on the screen border (window frame) \u2013 counts as on the edge');
+      return;
+    }
+    // Maximized, left/right with other monitors: the mouse went over to the neighbouring screen.
+    if (isMaximized() && (edge === 'left' || edge === 'right')) { onWindowLeave(); return; }
+    // Everything else – the resize border of a normal window, the macOS menu bar, a taskbar
+    // or panel: the mouse is right at the edge, we just get no events there. If the bar of THAT
+    // edge is closed, the user is most likely reaching for it (Vivaldi's own auto-hide reacts
+    // there too) → start its open delay. Open bars (the user was already on them) get a short
+    // grace period instead: coming back keeps them, else they close.
+    const edgeZone = zones[edge];
+    const reaching = canUse(edgeZone) && (edgeZone.state === 'idle' || edgeZone.state === 'armed');
+    for (const z of ZONES) {
+      if (reaching && z === edgeZone) continue;
+      if (z.state === 'armed') disarm(z);
+      else if (z.state !== 'idle') hold(z, 'frame', TIMING.FRAME_GRACE_MS);
+    }
+    if (reaching) {
+      if (edgeZone.state === 'idle') arm(edgeZone, null);
+      hold(edgeZone, 'frame-edge', settings.zones[edge].openDelay + TIMING.FRAME_EDGE_HOLD_MS);
+      log(edge, 'pointer in the resize border at this edge \u2013 counts as touching the edge');
+    }
+    clearTimeout(frameTimer);
+    frameTimer = setTimeout(() => {
+      for (const z of ZONES) {
+        if (z.holdReason !== 'frame' || !z.holdUntil) continue;
+        z.holdUntil = 0;
+        z.holdReason = '';
+        if (settings.closeOnWindowLeave) closeZone(z, true, 'left the window', true);
+        else evaluate(z);
+      }
+    }, TIMING.FRAME_GRACE_MS);
+    log('pointer on the window border or outside \u2013 waiting', TIMING.FRAME_GRACE_MS, 'ms');
+  }
+
+  /* ── Leaving the window (monitor switch) ─────────────────────────────── */
+
+  function onWindowLeave() {
+    const now = Date.now();
+    for (const z of ZONES) {
+      if (z.state === 'armed') { disarm(z); continue; }
+      if (z.state === 'idle') continue;
+      if (!settings.closeOnWindowLeave) { requestClose(z, settings.zones[z.edge].closeDelay, 'left window'); continue; }
+      if (z.holdReason === 'drag' && z.holdUntil > now) continue; // dragging a tab out of the window
+      z.holdUntil = 0;
+      if (isTyping(z)) continue;
+      closeZone(z, true, 'left window');
+    }
+  }
+
+  /** Focusing a bar off-screen might scroll a container – undo that. */
+  function resetScroll() {
+    requestAnimationFrame(() => {
+      for (const el of [document.scrollingElement, document.getElementById('app'), browserEl, document.getElementById('main')]) {
+        if (el && (el.scrollTop || el.scrollLeft)) { el.scrollTop = 0; el.scrollLeft = 0; }
+      }
+    });
+  }
+
+  /* ════════════════════════════════════════════════════════════════════════
+   * 9. GLOBAL EVENTS
+   * ════════════════════════════════════════════════════════════════════════ */
+
+  function wireGlobalEvents() {
+    const capture = true;
+
+    document.addEventListener('pointerdown', e => {
+      lastUiPointerDownAt = lastUiPointerAt = Date.now();
+      const zone = zoneOf(e.target);
+      if (zone) zone.pointerAt = lastUiPointerDownAt;
+      if (zone && e.target.closest && e.target.closest(MENU_TRIGGER)) hold(zone, 'menu', TIMING.MENU_HOLD_MS);
+    }, capture);
+
+    document.addEventListener('contextmenu', e => {
+      const zone = zoneOf(e.target);
+      if (zone) hold(zone, 'menu', TIMING.MENU_HOLD_MS);
+    }, capture);
+
+    // Mouse is back in the UI after a menu closed / button released → release holds.
+    document.addEventListener('pointermove', e => {
+      const now = Date.now();
+      if (e.movementX || e.movementY) {          // real movement (not a synthetic layout-change event)
+        lastUiPointerAt = now;
+        for (const z of ZONES) z.requireMove = false;
+        const zone = zoneOf(e.target);
+        if (zone) zone.pointerAt = now;
+        // An edge stays armed only while the mouse is on its strip (or in the window frame,
+        // where we get no events at all) – moving anywhere else cancels the open delay.
+        // Armed edges stay armed only while the mouse is close to them (strip + a little slack).
+        for (const z of ZONES) if (z.state === 'armed' && zone !== z && edgeDistance(z.edge, e) > armReach(z)) disarm(z);
+      }
+      for (const z of ZONES) {
+        if (!z.holdUntil) continue;
+        if (z.holdReason === 'menu' && now - z.holdStart > 400) releaseHold(z);
+        else if (z.holdReason === 'drag' && e.buttons === 0) releaseHold(z);
+        else if (['nc', 'wall', 'frame', 'frame-edge'].includes(z.holdReason) && (e.movementX || e.movementY)) {
+          releaseHold(z);                                  // back from the window frame / drag area
+        }
+      }
+    }, { capture, passive: true });
+
+    const releaseDrag = () => { for (const z of ZONES) if (z.holdReason === 'drag') releaseHold(z); };
+    document.addEventListener('pointerup', e => {
+      const zone = zoneOf(e.target);
+      if (zone) zone.pointerAt = Date.now();
+      releaseDrag();
+    }, capture);
+    document.addEventListener('dragend', releaseDrag, capture);
+
+    // Leaving a bar.
+    document.addEventListener('pointerout', e => {
+      lastUiPointerAt = Date.now();
+      const from = zoneOf(e.target);
+      if (!e.relatedTarget && !e.buttons && nearWindowEdge(e)) { onEdgeExit(e, from); return; }
+      if (!from) return;
+      const to = zoneOf(e.relatedTarget);
+      if (to === from) return;                                   // still inside the same bar
+      from.pointerInside = false;
+      if (e.buttons) { hold(from, 'drag', TIMING.DRAG_HOLD_MS); return; }
+      if (!e.relatedTarget) {
+        // "Left the document" in the middle of the window = the pointer is on a window-drag
+        // area of this very bar (Windows treats those as outside). It is still on the bar.
+        hold(from, 'nc', settings.staleHoverMs || TIMING.NC_HOLD_FALLBACK_MS);
+        log(from.edge, 'pointer on a window-drag area – still on the bar');
+        return;
+      }
+      requestClose(from, settings.zones[from.edge].closeDelay, 'mouse left');
+    }, capture);
+
+    // Coming back into a bar that is about to close.
+    document.addEventListener('pointerover', e => {
+      lastUiPointerAt = Date.now();
+      releaseHolds('nc');
+      releaseHolds('wall');
+      releaseHolds('frame');
+      releaseHolds('frame-edge');
+      const zone = zoneOf(e.target);
+      for (const z of ZONES) z.pointerInside = z === zone;
+      if (zone) zone.pointerAt = lastUiPointerAt;
+      // An armed edge stays armed only while the mouse is close to it (strip + slack).
+      for (const z of ZONES) if (z.state === 'armed' && z !== zone && edgeDistance(z.edge, e) > armReach(z)) disarm(z);
+      // Coming INTO the window from outside (another monitor, the desktop, a resize border):
+      // close to an edge that counts as touching it – the strip itself may lie inside the
+      // operating system's resize border and never see the mouse. Moving on inward cancels.
+      if (!e.relatedTarget && !e.buttons) {
+        const near = nearestEdgeWithin(e);
+        if (near && near.state === 'idle') { arm(near, e); if (near.state === 'armed') log(near.edge, 'mouse entered the window at this edge'); }
+      }
+      if (zone && zone.state === 'closing') openZone(zone, 're-entered');
+    }, capture);
+
+    // Mouse left the whole window (also from a spot that is not on a bar).
+    HTML.addEventListener('mouseleave', e => { if (nearWindowEdge(e) && !e.buttons) onEdgeExit(e, null); });
+
+    // The window lost focus (Alt+Tab, click on another monitor's app …).
+    // Focus moving INTO the web page also blurs our document, but then it still has focus.
+    window.addEventListener('blur', () => {
+      setTimeout(() => {
+        if (document.hasFocus()) return;
+        if (settings.closeOnWindowLeave) closeAll(true, 'window lost focus');
+        else for (const z of ZONES) disarm(z);
+      }, 0);
+    });
+
+    document.addEventListener('visibilitychange', () => { if (document.hidden) closeAll(true, 'window hidden'); });
+
+    document.addEventListener('focusin', e => {
+      focusAt = Date.now();
+      const target = e.target;
+      const zone = zoneOf(target);
+      if (zone) {
+        // Keyboard focus moved into a bar (Ctrl+L, F6, a web panel …) → show it.
+        if (settings.revealOnFocus && canUse(zone) && zone.state !== 'open') { openZone(zone, 'focus'); resetScroll(); }
+        return;
+      }
+      if (target && target.tagName === 'WEBVIEW' && settings.closeOnPageFocus) {
+        // A click on a tab also focuses the page – that is not a "click into the page".
+        if (Date.now() - lastUiPointerDownAt < TIMING.UI_CLICK_WINDOW_MS) return;
+        // Neither is closing a tab (middle click): Vivaldi focuses the next tab's page a moment
+        // later while the mouse is still on the tab bar. Keep bars the mouse is actually on.
+        const now = Date.now();
+        for (const z of ZONES) {
+          if (z.state === 'idle') continue;
+          // Switching tabs (click, wheel, Ctrl+Tab …) while the mouse is on the tab bar keeps it open.
+          if (z.pointerInside && isHovered(z)) continue;
+          closeZone(z, true, 'page focused');
+        }
+      }
+    }, capture);
+
+    document.addEventListener('focusout', e => {
+      const zone = zoneOf(e.target);
+      if (zone) setTimeout(() => evaluate(zone), 0);
+    }, capture);
+
+    document.addEventListener('keydown', e => {
+      lastKeyAt = Date.now();
+      const a = document.activeElement;
+      if (e.key === 'Escape' && !isTextEntry(a) && !dialog) { closeAll(true, 'Esc'); return; }
+      // Typing into a focused but hidden field (e.g. after the bar auto-closed) → show it again.
+      const zone = zoneOf(a);
+      if (zone && isTextEntry(a) && settings.revealOnFocus && zone.state !== 'open') openZone(zone, 'typing');
+    }, capture);
+
+    window.addEventListener('resize', () => queueScan('window resized'));
+
+  }
+
+  function wireObservers() {
+    const root = document.getElementById('app') || document.body;
+
+    new MutationObserver(mutations => {
+      let layout = false;
+      // Our own elements (tiles, colour probe) come and go during a scan – they must not
+      // trigger another scan, or the mod would relayout in an endless loop.
+      const ours = nd => nd.nodeType === 1 && nd.classList && (nd.classList.contains('sah-tile') || nd.classList.contains('sah-probe'));
+      for (const m of mutations) {
+        if ([...m.addedNodes, ...m.removedNodes].every(ours) && (m.addedNodes.length || m.removedNodes.length)) continue;
+        const tg = m.target;
+        if (tg === browserEl || tg.id === 'main' || tg.id === 'header' ||
+            (tg.classList && tg.classList.contains('inner') && tg.parentElement && tg.parentElement.id === 'main')) {
+          layout = true;
+          break;
+        }
+        for (const list of [m.addedNodes, m.removedNodes]) {
+          for (const nd of list) {
+            if (nd.nodeType === 1 && (nd.id === 'browser' || nd.matches(BAR_SELECTOR))) { layout = true; break; }
+          }
+          if (layout) break;
+        }
+        if (layout) break;
+      }
+      if (layout) queueScan('DOM changed');
+      queueSettingsSync();
+    }).observe(root, { childList: true, subtree: true });
+
+    browserClassObserver = new MutationObserver(() => {
+      const native = detectNativeAutoHide();
+      if (native !== state.nativeActive) {
+        log('Vivaldi UI Auto-hide is', native ? 'ON – pausing' : 'off – resuming');
+        applyAll(true);
+        followUpScans('Vivaldi auto-hide toggled');
+        return;
+      }
+      if (layoutSignature() !== lastLayoutSig) queueScan('layout class changed');
+    });
+    browserClassObserver.observe(browserEl, { attributes: true, attributeFilter: ['class'] });
+  }
+
+  /* ════════════════════════════════════════════════════════════════════════
+   * 10. SETTINGS UI (same component inline in Vivaldi's settings and as a dialog)
+   * ════════════════════════════════════════════════════════════════════════ */
+
+  function nextId() { return `sah-ctl-${++uid}`; }
+
+  function checkboxRow(label, get, set, bind) {
+    const id = nextId();
+    const cb = h('input', { type: 'checkbox', id });
+    cb.addEventListener('change', () => set(cb.checked));
+    bind(() => { cb.checked = !!get(); });
+    return h('div', { class: 'sah-row sah-check' }, cb, h('label', { for: id, text: label }));
+  }
+
+  /**
+   * Slider + free number field. The slider covers the sensible range; the
+   * field accepts anything up to the hard limit (and units like "17s").
+   */
+  /** `isDisabled` (optional): greys the row out, e.g. per-edge appearance while the global one applies. */
+  function rangeRow(label, unit, lim, parse, get, set, bind, hint, isDisabled) {
+    const id = nextId();
+    const range = h('input', { type: 'range', id, min: lim.min, max: lim.sliderMax, step: lim.step });
+    const num = h('input', { type: 'text', class: 'sah-num', inputmode: 'decimal', spellcheck: 'false', 'aria-label': label, title: t('numberHint') });
+    const row = h('div', { class: 'sah-row sah-range-row' },
+      h('label', { for: id, text: label }),
+      range,
+      h('span', { class: 'sah-numwrap' }, num, h('span', { class: 'sah-unit', text: unit })),
+      h('small', { class: 'sah-over', text: t('beyondSlider') }),
+      hint ? h('small', { class: 'sah-hint', text: hint }) : null);
+
+    const syncRange = v => {
+      range.value = String(Math.min(v, lim.sliderMax));
+      row.classList.toggle('sah-beyond', v > lim.sliderMax);
+    };
+    const commit = v => { num.classList.remove('sah-invalid'); set(v); syncRange(v); };
+
+    range.addEventListener('input', () => { const v = Number(range.value); num.value = String(v); commit(v); });
+    num.addEventListener('input', () => {
+      const v = parse(num.value, lim);
+      if (v == null) { num.classList.add('sah-invalid'); return; }
+      commit(v);
+    });
+    num.addEventListener('change', () => {
+      const v = parse(num.value, lim);
+      num.classList.remove('sah-invalid');
+      num.value = String(v == null ? get() : v); // invalid input → back to the stored value
+    });
+    num.addEventListener('keydown', e => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      const cur = parse(num.value, lim) ?? get();
+      const step = lim.step * (e.shiftKey ? 10 : 1);
+      const v = Math.min(lim.hardMax, Math.max(lim.min, cur + (e.key === 'ArrowUp' ? step : -step)));
+      num.value = String(v);
+      commit(v);
+    });
+
+    bind(() => {
+      const v = get();
+      if (document.activeElement !== num) { num.value = String(v); num.classList.remove('sah-invalid'); }
+      syncRange(v);
+      const off = !!(isDisabled && isDisabled());
+      range.disabled = off;
+      num.disabled = off;
+      row.classList.toggle('sah-disabled', off);
+    });
+    return row;
+  }
+
+  /**
+   * The five appearance controls. `target(s)` returns the look object to edit
+   * (settings.look or settings.zones[edge].look); `isDisabled` greys them out.
+   */
+  function lookRows(target, bind, isDisabled, withHints) {
+    const get = key => () => target(settings)[key];
+    const set = key => v => update(s => { target(s)[key] = v; });
+    return [
+      rangeRow(t('barOpacity'), '%', LIMITS.opacity, parsePercent, get('opacity'), set('opacity'), bind, null, isDisabled),
+      rangeRow(t('barBlur'), 'px', LIMITS.blur, parsePx, get('blur'), set('blur'), bind, null, isDisabled),
+      rangeRow(t('tileGap'), 'px', LIMITS.gap, parsePx, get('gap'), set('gap'), bind, withHints ? t('tileGapHint') : null, isDisabled),
+      rangeRow(t('tileRadius'), 'px', LIMITS.radius, parsePx, get('radius'), set('radius'), bind, withHints ? t('tileRadiusHint') : null, isDisabled),
+      rangeRow(t('animationMs'), 'ms', LIMITS.anim, parseDuration, get('animationMs'), set('animationMs'), bind, null, isDisabled),
+    ];
+  }
+
+  /** Turning "per edge" on starts every edge from the global look (unless edges were already customised). */
+  function setLookPerEdge(on) {
+    update(s => {
+      s.lookPerEdge = on;
+      const looks = EDGES.map(e => JSON.stringify(s.zones[e].look));
+      const untouched = looks.every(l => l === looks[0]);
+      if (on && untouched) for (const e of EDGES) s.zones[e].look = clone(s.look);
+    });
+  }
+
+  /** Keycap-style picker for the instant-open key. */
+  function keyLabel(m) {
+    if (m === 'meta') return t(PLATFORM === 'mac' ? 'mod_meta_mac' : 'mod_meta_linux');
+    if (PLATFORM === 'mac' && m !== 'none') return t(`mod_${m}_mac`);
+    return t(`mod_${m}`);
+  }
+
+  function keyRow(label, hint, get, set, bind) {
+    const offered = MODIFIERS.filter(m => m !== 'meta' || PLATFORM !== 'win');
+    const keys = offered.map(m => h('button', { type: 'button', class: 'sah-key', role: 'radio', 'data-key': m, text: keyLabel(m) }));
+    for (const k of keys) k.addEventListener('click', () => set(k.getAttribute('data-key')));
+    bind(() => {
+      for (const k of keys) {
+        const on = k.getAttribute('data-key') === get();
+        k.classList.toggle('sah-key-on', on);
+        k.setAttribute('aria-checked', String(on));
+      }
+    });
+    return h('div', { class: 'sah-row sah-key-row' },
+      h('span', { class: 'sah-key-label', text: label }),
+      h('div', { class: 'sah-keys', role: 'radiogroup', 'aria-label': label }, keys),
+      h('small', { class: 'sah-hint sah-block', text: hint }));
+  }
+
+  /** Which edge cards are expanded – a UI preference, kept apart from the settings. */
+  const UI_STATE_KEY = 'smartAutoHide.ui.v1';
+  function uiState() {
+    try { return JSON.parse(localStorage.getItem(UI_STATE_KEY) || '{}') || {}; } catch (err) { return {}; }
+  }
+  function setCardOpen(edge, open) {
+    const st = uiState();
+    st.open = { ...(st.open || {}), [edge]: open };
+    try { localStorage.setItem(UI_STATE_KEY, JSON.stringify(st)); } catch (err) { /* ignore */ }
+  }
+
+  /**
+   * One edge = one collapsible card (<details>): collapsed it shows the edge
+   * name and a one-line summary, expanded all its settings. Starts collapsed;
+   * the open/closed state is remembered.
+   */
+  function zoneCard(edge, bind) {
+    const z = () => settings.zones[edge];
+    const setZ = (key, v) => update(s => { s.zones[edge][key] = v; });
+    const status = h('span', { class: 'sah-summary-status' });
+    const summary = h('summary', { class: 'sah-summary' },
+      h('span', { class: 'sah-chevron', 'aria-hidden': 'true' }),
+      h('span', { class: 'sah-summary-title', text: t(`edge_${edge}`) }),
+      status);
+    const detected = h('div', { class: 'sah-detected' });
+    const solidNote = h('small', { class: 'sah-hint sah-block sah-solid-note', text: t('solidNote') });
+    // Per-edge appearance: only present while "Set appearance per edge" is on (values are kept).
+    const lookSection = h('div', { class: 'sah-edge-look' },
+      h('h4', { class: 'sah-subhead', text: t('edgeLook') }),
+      h('small', { class: 'sah-hint sah-block', text: t('lookHint') }),
+      lookRows(st => st.zones[edge].look, bind, null, false));
+    const card = h('details', { class: 'sah-zone', 'data-edge': edge }, summary,
+      h('div', { class: 'sah-zone-body' },
+        detected,
+        checkboxRow(t('zoneEnabled'), () => z().enabled, v => setZ('enabled', v), bind),
+        rangeRow(t('openDelay'), 'ms', LIMITS.delay, parseDuration, () => z().openDelay, v => setZ('openDelay', v), bind, t('openDelayHint')),
+        rangeRow(t('closeDelay'), 'ms', LIMITS.delay, parseDuration, () => z().closeDelay, v => setZ('closeDelay', v), bind, t('closeDelayHint')),
+        rangeRow(t('triggerSize'), 'px', LIMITS.trigger, parsePx, () => z().triggerSize, v => setZ('triggerSize', v), bind, t('triggerSizeHint')),
+        solidNote,
+        lookSection));
+    card.open = !!(uiState().open || {})[edge];
+    card.addEventListener('toggle', () => setCardOpen(edge, card.open));
+    bind(() => {
+      const names = zones[edge].items.map(i => i.bar.name[LANG] || i.bar.name.en);
+      const noBar = state.browserWindow && !names.length;
+      detected.hidden = !state.browserWindow;
+      detected.textContent = names.length ? `${t('detectedHere')} ${names.join(', ')}` : t('noBarHere');
+      lookSection.hidden = !settings.lookPerEdge;
+      solidNote.hidden = !(zones[edge].solid && state.browserWindow);
+      status.textContent = noBar ? t('statusNoBar')
+        : !z().enabled ? t('statusOff')
+        : `${t('statusShow')} ${z().openDelay} ms · ${t('statusHide')} ${z().closeDelay} ms · ${z().triggerSize} px`;
+      card.classList.toggle('sah-empty', noBar);
+      card.classList.toggle('sah-off', !z().enabled);
+    });
+    return card;
+  }
+
+  function buildSettingsUI(mode) {
+    const refreshers = [];
+    const bind = fn => { refreshers.push(fn); };
+    const setKey = key => v => update(s => { s[key] = v; });
+
+    // Global appearance: shown while it applies; replaced by a note when "per edge" is on.
+    const globalLook = h('div', { class: 'sah-global-look' },
+      h('p', { class: 'sah-hint-line', text: t('lookHint') }),
+      lookRows(st => st.look, bind, null, true));
+    const perEdgeNote = h('p', { class: 'sah-note', text: t('perEdgeActive') });
+    bind(() => { globalLook.hidden = settings.lookPerEdge; perEdgeNote.hidden = !settings.lookPerEdge; });
+    const windowNote = h('p', { class: 'sah-note', text: t('settingsWindow') });
+    bind(() => { windowNote.hidden = state.browserWindow; });
+    const warning = h('p', { class: 'sah-warning', role: 'alert', text: t('nativeWarning') });
+    bind(() => { warning.hidden = !state.nativeActive; });
+
+    // Forum request: open ONLY with the key held – only meaningful once a key is chosen.
+    const requireRow = h('div', { class: 'sah-require' },
+      checkboxRow(t('requireModifier'), () => settings.requireModifier, setKey('requireModifier'), bind),
+      h('small', { class: 'sah-hint sah-block', text: t('requireModifierHint') }));
+    bind(() => { requireRow.hidden = settings.instantModifier === 'none'; });
+    const rescanBtn = h('button', { type: 'button', class: 'sah-btn', text: t('rescan'), onclick: () => scan('button') });
+    // Destructive → red, and it needs a second click within 4 s.
+    const resetBtn = h('button', { type: 'button', class: 'sah-btn sah-btn-danger', text: t('reset') });
+    let resetArmed = 0;
+    const disarmReset = () => { clearTimeout(resetArmed); resetArmed = 0; resetBtn.textContent = t('reset'); resetBtn.classList.remove('sah-danger'); };
+    resetBtn.addEventListener('click', () => {
+      if (!resetArmed) {
+        resetBtn.textContent = t('resetConfirm');
+        resetBtn.classList.add('sah-danger');
+        resetArmed = setTimeout(disarmReset, 4000);
+        return;
+      }
+      disarmReset();
+      resetSettings();
+    });
+
+    const root = h('section', {
+      class: `sah-settings sah-mode-${mode}${mode === 'inline' ? ' setting-section' : ''}`,
+      'data-sah-ui': mode,
+    },
+      h('h2', { class: 'sah-title' }, t('title'), h('span', { class: 'sah-badge', text: `Mod · v${VERSION}` })),
+      h('p', { class: 'sah-intro', text: `${t('intro')} ${t('globalHint')}` }),
+      windowNote,
+      warning,
+      checkboxRow(t('enabled'), () => settings.enabled, setKey('enabled'), bind),
+      h('div', { class: 'sah-zones' }, EDGES.map(edge => zoneCard(edge, bind))),
+      h('div', { class: 'sah-group' },
+        h('h3', { text: t('behaviour') }),
+        ['closeOnWindowLeave', 'closeOnPageFocus', 'keepOpenWhileTyping', 'revealOnFocus', 'clickEdgeOpensNow']
+          .map(key => checkboxRow(t(key), () => settings[key], setKey(key), bind)),
+        keyRow(t('instantModifier'), t('instantModifierHint'), () => settings.instantModifier, setKey('instantModifier'), bind),
+        requireRow,
+        rangeRow(t('staleHoverMs'), 'ms', LIMITS.stale, parseDuration, () => settings.staleHoverMs, setKey('staleHoverMs'), bind, t('staleHoverHint'))),
+      h('div', { class: 'sah-group' },
+        h('h3', { text: t('appearance') }),
+        checkboxRow(t('lookPerEdge'), () => settings.lookPerEdge, setLookPerEdge, bind),
+        h('p', { class: 'sah-hint-line', text: t('lookPerEdgeHint') }),
+        perEdgeNote,
+        globalLook),
+      h('div', { class: 'sah-group' },
+        h('h3', { text: t('troubleshooting') }),
+        checkboxRow(t('debug'), () => settings.debug, setKey('debug'), bind),
+        h('div', { class: 'sah-row sah-actions' }, rescanBtn, resetBtn),
+        h('p', { class: 'sah-hint-line', text: t('rightClickHint') })));
+
+    const ui = {
+      root,
+      refresh() { for (const fn of refreshers) fn(); },
+      destroy() { root.remove(); uis.delete(ui); },
+    };
+    ui.refresh();
+    uis.add(ui);
+    return ui;
+  }
+
+  function refreshUIs() {
+    for (const ui of [...uis]) {
+      if (!ui.root.isConnected) { uis.delete(ui); continue; }
+      ui.refresh();
+    }
+  }
+
+  /* ── Inline in Vivaldi's settings page (Settings → Appearance) ──────── */
+
+  function queueSettingsSync() {
+    if (settingsSyncTimer) return;
+    settingsSyncTimer = setTimeout(() => { settingsSyncTimer = 0; syncSettingsPage(); }, 250);
+  }
+
+  function syncSettingsPage() {
+    const sections = SETTINGS_PAGE
+      ? [...document.querySelectorAll('section.setting-section:not(.sah-settings)')]
+      : [];
+    let anchor = sections.find(s => {
+      const head = s.querySelector('h1, h2, h3, h4, header');
+      return head && SETTINGS_ANCHOR.test(head.textContent || '');
+    }) || sections.find(s => SETTINGS_ANCHOR.test((s.textContent || '').slice(0, 400)));
+
+    if (!anchor) {
+      if (inlineUI) { inlineUI.destroy(); inlineUI = null; }
+      if (settings.debug && sections.length) {
+        const heads = sections.map(s => (s.querySelector('h1, h2, h3, h4, header')?.textContent || '').trim().slice(0, 60));
+        const sig = heads.join('|');
+        if (sig !== lastHeadingDebug) {
+          lastHeadingDebug = sig;
+          log('Settings page open, but no "UI Auto-hide" section found. Headings:', heads);
+        }
+      }
+      return;
+    }
+    if (inlineUI && inlineUI.root.isConnected && inlineUI.root.parentElement === anchor.parentElement) return;
+    if (inlineUI) inlineUI.destroy();
+    inlineUI = buildSettingsUI('inline');
+    anchor.after(inlineUI.root);
+    log('settings embedded in Vivaldi settings');
+  }
+
+  /* ── Floating dialog (right-click on any screen edge) ───────────────── */
+
+  function openDialog() {
+    if (dialog) return;
+    const ui = buildSettingsUI('dialog');
+    const closeBtn = h('button', { type: 'button', class: 'sah-btn sah-close', 'aria-label': t('close'), title: t('close'), text: '×' });
+    const box = h('div', { class: 'sah-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('title') }, closeBtn, ui.root);
+    const backdrop = h('div', { class: 'sah-backdrop' }, box);
+    closeBtn.addEventListener('click', closeDialog);
+    backdrop.addEventListener('mousedown', e => { if (e.target === backdrop) closeDialog(); });
+    backdrop.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); closeDialog(); } });
+    document.body.appendChild(backdrop);
+    dialog = { backdrop, ui };
+    closeBtn.focus();
+  }
+
+  function closeDialog() {
+    if (!dialog) return;
+    dialog.backdrop.remove();
+    dialog.ui.destroy();
+    dialog = null;
+  }
+
+  /* ════════════════════════════════════════════════════════════════════════
+   * 11. INIT & PUBLIC API
+   * ════════════════════════════════════════════════════════════════════════ */
+
+  let initTries = 0;
+
+  function init() {
+    try {
+      if (!refreshBrowserEl() || !document.body) {
+        // Vivaldi renders its UI after this script runs → wait up to ~15 s.
+        if (++initTries <= 150) setTimeout(init, 100);
+        else console.warn('[SmartAutoHide] #browser not found – mod not started.');
+        return;
+      }
+      PLATFORM = detectPlatform();
+      dynStyle = h('style', { id: 'sah-dynamic' });
+      document.head.appendChild(dynStyle);
+      settings = loadSettings();
+      wireSettingsSync();
+      wireGlobalEvents();
+      wireObservers();
+      applyAll(true);
+      pullSettings('startup');
+      followUpScans('startup');
+      console.info(`[SmartAutoHide] v${VERSION} running. Settings: Vivaldi Settings → Appearance, or right-click a screen edge.`);
+    } catch (err) {
+      console.error('[SmartAutoHide] failed to start – Vivaldi is unaffected.', err);
+    }
+  }
+
+  window.SmartAutoHide = Object.freeze({
+    version: VERSION,
+    openSettings: openDialog,
+    get settings() { return clone(settings); },
+    reset: resetSettings,
+    /** e.g. SmartAutoHide.set({ tileGap: 0, zones: { left: { openDelay: 300, opacity: 90 } } }) */
+    set: patch => update(s => {
+      const merge = (dst, src) => {
+        for (const [k, v] of Object.entries(src || {})) {
+          if (v && typeof v === 'object' && dst[k] && typeof dst[k] === 'object') merge(dst[k], v); else dst[k] = v;
+        }
+      };
+      merge(s, patch);
+    }),
+    debug: (on = true) => update(s => { s.debug = !!on; }),
+    rescan: () => scan('manual'),
+    status,
+    /** Everything needed for a bug report:  copy(SmartAutoHide.report())  in the UI console. */
+    report: () => JSON.stringify({
+      version: VERSION,
+      time: new Date().toISOString(),
+      userAgent: navigator.userAgent,
+      language: navigator.language,
+      viewport: [window.innerWidth, window.innerHeight, window.devicePixelRatio],
+      browserClasses: browserEl ? browserEl.className : null,
+      status: status(),
+      colors: colorReport(),
+      settings,
+      trace,
+    }, null, 1),
+  });
+
+  /** Theme variables and the colour chosen per edge – to fix colour mismatches. */
+  function colorReport() {
+    const vars = browserEl ? getComputedStyle(browserEl) : null;
+    const theme = {};
+    for (const n of ['--colorBg', '--colorBgDark', '--colorBgDarker', '--colorBgLight', '--colorBgLighter',
+      '--colorBgAlpha', '--colorBgAlphaBlur', '--colorBgAlphaHeavy', '--colorBgIntense',
+      '--colorAccentBg', '--colorAccentBgDark', '--colorFg', '--colorTabBar', '--colorHighlightBg']) {
+      theme[n] = vars ? vars.getPropertyValue(n).trim() : '';
+    }
+    const edges = {};
+    for (const z of ZONES) {
+      if (!z.items.length) continue;
+      edges[z.edge] = {
+        tile: z.colorInfo,
+        solid: z.solid,
+        bars: z.items.map(it => ({ bar: it.bar.sel, ownBackground: it.ownBg, clearedParts: (it.clear || []).length, innerSolidPart: it.inner ? { tag: it.inner.el.tagName.toLowerCase() + '.' + [...it.inner.el.classList].join('.'), color: it.inner.color } : null })),
+      };
+    }
+    return {
+      theme, edges,
+      vivaldiAutoHide: vivaldiLook ? { value: vivaldiLook.value, color: vivaldiLook.color, blur: vivaldiLook.blur, selector: vivaldiLook.selector } : null,
+      vivaldiAutoHideRules: vivaldiRules,
+    };
+  }
+
+  function status() {
+    return {
+      active: state.active,
+      browserWindow: state.browserWindow,
+      platform: PLATFORM,
+      fullscreen: isFullscreen(),
+      vivaldiAutoHideOn: state.nativeActive,
+      settingsStorage: chromeStorage ? 'chrome.storage.local' : 'localStorage',
+      maximized: isMaximized(),
+      settingsPage: SETTINGS_PAGE,
+      edges: Object.fromEntries(EDGES.map(e => [e, {
+        state: zones[e].state,
+        bars: zones[e].items.map(i => i.bar.sel),
+        staysOpenBecause: zones[e].state === 'idle' ? '' : stayReason(zones[e]),
+      }])),
+      candidates: lastCandidates,
+      pageInsets,
+    };
+  }
+
+  init();
+})();

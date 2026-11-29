@@ -1,0 +1,623 @@
+/*!
+ * Smart Auto-Hide for Vivaldi – styles
+ * https://github.com/Nukiver/vivaldi-smart-autohide
+ * MIT License
+ *
+ * Per-bar positions (top/left/width …) are generated at runtime by
+ * smart-autohide.js into <style id="sah-dynamic">. This file only holds the
+ * static parts. Everything is scoped to attributes the mod sets, so without
+ * the script this file does nothing.
+ *
+ *   <html data-sah-active>            mod is running and at least one bar is tagged
+ *   <html data-sah-top="open">        top edge is shown (same for left/right/bottom)
+ *   [data-sah-zone="top"]             a toolbar that belongs to the top edge
+ *   .sah-tile[data-sah-tile="top"]    ONE background tile behind all toolbars of that edge
+ *   .sah-strip[data-edge="top"]       invisible trigger strip at the top edge
+ */
+
+:root {
+  --sah-anim: 160ms;
+  --sah-trigger-top: 3px;
+  --sah-trigger-left: 2px;
+  --sah-trigger-right: 2px;
+  --sah-trigger-bottom: 3px;
+  --sah-gap-top: 6px;
+  --sah-gap-left: 6px;
+  --sah-gap-right: 6px;
+  --sah-gap-bottom: 6px;
+}
+
+/* ── Toolbars as overlays ─────────────────────────────────────────────── */
+
+html[data-sah-active] [data-sah-zone] {
+  position: fixed !important;
+  margin: 0 !important;
+  z-index: 2147482000 !important;
+  transition: transform var(--sah-anim) ease-out !important;
+}
+
+/*
+ * The bars themselves become transparent; their colour comes from the tile
+ * behind them (one element per edge → no seam between address and bookmarks
+ * bar). Big inner parts with a semi-transparent background ([data-sah-clear],
+ * e.g. a panel) are cleared too, so the colour is even across the whole tile.
+ */
+html[data-sah-active] [data-sah-zone],
+html[data-sah-active] [data-sah-clear] {
+  background-color: transparent !important;
+  box-shadow: none !important;
+}
+
+.sah-tile {
+  display: none;
+}
+
+/* !important throughout: the tile lives inside Vivaldi's DOM and must not pick up its styles. */
+html[data-sah-active] .sah-tile {
+  display: block !important;
+  position: fixed !important;
+  z-index: 2147481999 !important;
+  /* directly below the bars, above the page */
+  pointer-events: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  opacity: 1 !important;
+  box-shadow: none !important;
+  background: var(--sah-bg, transparent) !important;
+  transition: transform var(--sah-anim) ease-out !important;
+}
+
+/* Frosted glass (backdrop-filter) and the rounded tile corners are generated per edge. */
+
+/*
+ * Hidden: slid out past the window edge. --sah-slide is the SAME distance for
+ * all bars of an edge and their tile (set by the script), so they move as one block.
+ */
+html[data-sah-active] :is([data-sah-zone="top"], .sah-tile[data-sah-tile="top"]) {
+  transform: translateY(calc(-1 * var(--sah-slide, 100vh))) !important;
+}
+
+html[data-sah-active] :is([data-sah-zone="bottom"], .sah-tile[data-sah-tile="bottom"]) {
+  transform: translateY(var(--sah-slide, 100vh)) !important;
+}
+
+html[data-sah-active] :is([data-sah-zone="left"], .sah-tile[data-sah-tile="left"]) {
+  transform: translateX(calc(-1 * var(--sah-slide, 100vw))) !important;
+}
+
+html[data-sah-active] :is([data-sah-zone="right"], .sah-tile[data-sah-tile="right"]) {
+  transform: translateX(var(--sah-slide, 100vw)) !important;
+}
+
+/* Shown. */
+html[data-sah-active][data-sah-top="open"] :is([data-sah-zone="top"], .sah-tile[data-sah-tile="top"]),
+html[data-sah-active][data-sah-bottom="open"] :is([data-sah-zone="bottom"], .sah-tile[data-sah-tile="bottom"]),
+html[data-sah-active][data-sah-left="open"] :is([data-sah-zone="left"], .sah-tile[data-sah-tile="left"]),
+html[data-sah-active][data-sah-right="open"] :is([data-sah-zone="right"], .sah-tile[data-sah-tile="right"]) {
+  transform: none !important;
+}
+
+/* Used internally while measuring / re-layouting – must stay last. */
+html[data-sah-active][data-sah-measuring] :is([data-sah-zone], .sah-tile) {
+  transform: none !important;
+}
+
+html[data-sah-notransition] :is([data-sah-zone], .sah-tile) {
+  transition: none !important;
+}
+
+/* ── Trigger strips ───────────────────────────────────────────────────── */
+
+.sah-strip {
+  position: fixed;
+  z-index: 2147483000;
+  background: transparent;
+}
+
+.sah-strip[data-edge="top"] {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--sah-trigger-top);
+}
+
+.sah-strip[data-edge="bottom"] {
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: var(--sah-trigger-bottom);
+}
+
+.sah-strip[data-edge="left"] {
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--sah-trigger-left);
+}
+
+.sah-strip[data-edge="right"] {
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--sah-trigger-right);
+}
+
+/* Top/bottom strips win in the corners. */
+.sah-strip[data-edge="top"],
+.sah-strip[data-edge="bottom"] {
+  z-index: 2147483001;
+}
+
+/*
+ * While an edge is open, its strip shrinks to the gap between window edge and
+ * the floating tile: it must not cover the toolbar, but the gap still counts
+ * as "on the toolbar" (gap 0 → strip disappears).
+ */
+html[data-sah-top="open"] .sah-strip[data-edge="top"]:not(.sah-opening) {
+  height: var(--sah-gap-top);
+}
+
+html[data-sah-bottom="open"] .sah-strip[data-edge="bottom"]:not(.sah-opening) {
+  height: var(--sah-gap-bottom);
+}
+
+html[data-sah-left="open"] .sah-strip[data-edge="left"]:not(.sah-opening) {
+  width: var(--sah-gap-left);
+}
+
+html[data-sah-right="open"] .sah-strip[data-edge="right"]:not(.sah-opening) {
+  width: var(--sah-gap-right);
+}
+
+html:not([data-sah-active]) .sah-strip {
+  display: none;
+}
+
+/* Debug mode: show what is going on. */
+html[data-sah-debug] .sah-strip {
+  background: rgba(214, 51, 108, 0.45);
+}
+
+html[data-sah-debug] .sah-strip.sah-armed {
+  background: rgba(250, 176, 5, 0.85);
+}
+
+html[data-sah-debug] .sah-strip.sah-open {
+  background: rgba(64, 192, 87, 0.7);
+}
+
+html[data-sah-debug][data-sah-active] [data-sah-zone] {
+  outline: 1px dashed rgba(214, 51, 108, 0.9);
+  outline-offset: -1px;
+}
+
+/* ── Settings UI (inline in Vivaldi's settings and as dialog) ─────────── */
+
+.sah-settings {
+  --sah-fg: var(--colorFg, #e8e8e8);
+  --sah-bg: var(--colorBg, #2b2b2b);
+  --sah-bg2: var(--colorBgLight, rgba(127, 127, 127, 0.08));
+  --sah-border: var(--colorBorder, rgba(127, 127, 127, 0.35));
+  --sah-accent: var(--colorHighlightBg, #ef3939);
+  --sah-r: var(--radius, 6px);
+  color: var(--sah-fg);
+  font: inherit;
+  line-height: 1.4;
+  text-align: left;
+}
+
+.sah-settings.sah-mode-inline {
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid var(--sah-border);
+}
+
+.sah-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 4px;
+  font-size: 1.3em;
+}
+
+.sah-badge {
+  font-size: 0.6em;
+  font-weight: normal;
+  padding: 1px 7px;
+  border: 1px solid var(--sah-border);
+  border-radius: 999px;
+  opacity: 0.75;
+}
+
+.sah-intro,
+.sah-hint-line {
+  margin: 0 0 10px;
+  opacity: 0.75;
+}
+
+.sah-hint-line {
+  font-size: 0.85em;
+}
+
+.sah-warning {
+  margin: 8px 0 12px;
+  padding: 8px 12px;
+  border-radius: var(--sah-r);
+  background: rgba(250, 176, 5, 0.15);
+  border: 1px solid rgba(250, 176, 5, 0.55);
+}
+
+.sah-warning[hidden],
+.sah-note[hidden],
+.sah-detected[hidden] {
+  display: none;
+}
+
+.sah-note {
+  margin: 8px 0 12px;
+  padding: 8px 12px;
+  border-radius: var(--sah-r);
+  background: var(--sah-bg2);
+  border: 1px solid var(--sah-border);
+}
+
+/* Edge cards: collapsible (<details>), stacked full width so an open card has room. */
+.sah-zones {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0 18px;
+}
+
+.sah-zone {
+  margin: 0;
+  min-width: 0;
+  border: 1px solid var(--sah-border);
+  border-radius: var(--sah-r);
+  background: var(--sah-bg2);
+}
+
+.sah-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 9px 14px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.sah-summary::-webkit-details-marker {
+  display: none;
+}
+
+.sah-summary:hover {
+  background: rgba(127, 127, 127, 0.08);
+  border-radius: var(--sah-r);
+}
+
+.sah-summary:focus-visible {
+  outline: 2px solid var(--sah-accent);
+  outline-offset: -2px;
+  border-radius: var(--sah-r);
+}
+
+.sah-chevron {
+  width: 0.5em;
+  height: 0.5em;
+  flex: none;
+  align-self: center;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
+  opacity: 0.7;
+}
+
+.sah-zone[open]>.sah-summary .sah-chevron {
+  transform: rotate(45deg);
+}
+
+.sah-summary-title {
+  font-weight: 600;
+  min-width: 4.5em;
+}
+
+.sah-summary-status {
+  font-size: 0.85em;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
+}
+
+.sah-zone.sah-off .sah-summary-status,
+.sah-zone.sah-empty .sah-summary-status {
+  font-style: italic;
+}
+
+.sah-zone-body {
+  padding: 2px 14px 12px;
+  border-top: 1px solid var(--sah-border);
+}
+
+.sah-detected {
+  font-size: 0.85em;
+  opacity: 0.7;
+  margin: 8px 0 4px;
+}
+
+.sah-zone.sah-empty .sah-detected {
+  font-style: italic;
+}
+
+.sah-zone.sah-off .sah-range-row,
+.sah-zone.sah-empty .sah-range-row {
+  opacity: 0.45;
+}
+
+.sah-edge-look[hidden],
+.sah-global-look[hidden] {
+  display: none;
+}
+
+.sah-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  flex-wrap: wrap;
+}
+
+.sah-check {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+
+.sah-check input {
+  margin: 3px 0 0;
+  accent-color: var(--sah-accent);
+  flex: none;
+}
+
+.sah-range-row {
+  display: grid;
+  /* label | slider (capped – full-width sliders look odd on wide pages) | number | rest */
+  grid-template-columns: 10.5em minmax(120px, 300px) auto 1fr;
+  column-gap: 12px;
+  row-gap: 1px;
+}
+
+.sah-range-row>label {
+  grid-column: 1;
+}
+
+.sah-range-row>input[type="range"] {
+  grid-column: 2;
+  width: 100%;
+  margin: 0;
+  accent-color: var(--sah-accent);
+}
+
+.sah-numwrap {
+  grid-column: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sah-num {
+  width: 6.5em;
+  padding: 3px 6px;
+  box-sizing: border-box;
+  text-align: right;
+  color: inherit;
+  background: var(--sah-bg);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--sah-border);
+  border-radius: calc(var(--sah-r) * 0.7);
+}
+
+.sah-num:focus {
+  outline: 2px solid var(--sah-accent);
+  outline-offset: -1px;
+}
+
+.sah-num.sah-invalid {
+  border-color: #e5484d;
+  background: rgba(229, 72, 77, 0.14);
+}
+
+.sah-unit {
+  opacity: 0.7;
+  min-width: 1.6em;
+}
+
+.sah-over,
+.sah-hint {
+  grid-column: 2 / 5;
+  font-size: 0.78em;
+  max-width: 46em;
+}
+
+.sah-over {
+  display: none;
+  color: var(--sah-accent);
+}
+
+.sah-range-row.sah-beyond .sah-over {
+  display: block;
+}
+
+.sah-hint {
+  opacity: 0.6;
+}
+
+.sah-hint.sah-block {
+  display: block;
+  margin: 2px 0 6px;
+}
+
+.sah-hint[hidden] {
+  display: none;
+}
+
+.sah-solid-note {
+  opacity: 0.85;
+  color: var(--sah-accent);
+}
+
+.sah-subhead {
+  margin: 14px 0 2px;
+  font-size: 0.95em;
+  font-weight: 600;
+}
+
+.sah-range-row.sah-disabled {
+  opacity: 0.4;
+}
+
+.sah-range-row.sah-disabled input {
+  cursor: not-allowed;
+}
+
+.sah-hint-line[hidden] {
+  display: none;
+}
+
+.sah-group {
+  margin: 16px 0;
+}
+
+.sah-group h3 {
+  margin: 0 0 8px;
+  padding-top: 12px;
+  font-size: 1.05em;
+  border-top: 1px solid var(--sah-border);
+}
+
+.sah-select,
+.sah-btn {
+  padding: 4px 10px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  background: var(--sah-bg);
+  border: 1px solid var(--sah-border);
+  border-radius: var(--sah-r);
+}
+
+.sah-btn:hover,
+.sah-select:hover {
+  border-color: var(--sah-accent);
+}
+
+/* Reset: red; after the first click solid red ("click again"). */
+.sah-btn.sah-btn-danger {
+  color: #e5484d;
+  border-color: rgba(229, 72, 77, 0.6);
+  margin-left: auto;
+}
+
+.sah-btn.sah-btn-danger:hover {
+  background: rgba(229, 72, 77, 0.12);
+  border-color: #e5484d;
+}
+
+.sah-btn.sah-btn-danger.sah-danger {
+  color: #fff;
+  background: #e5484d;
+  border-color: #e5484d;
+}
+
+.sah-actions {
+  max-width: 620px;
+}
+
+/* Instant-open key: keycaps */
+.sah-key-row {
+  display: grid;
+  grid-template-columns: 10.5em auto 1fr;
+  column-gap: 12px;
+  align-items: center;
+}
+
+.sah-key-row .sah-hint {
+  grid-column: 2 / 4;
+}
+
+.sah-keys {
+  display: flex;
+  gap: 6px;
+}
+
+.sah-key {
+  min-width: 3.2em;
+  padding: 3px 10px;
+  font: inherit;
+  font-size: 0.9em;
+  color: inherit;
+  cursor: pointer;
+  background: var(--sah-bg);
+  border: 1px solid var(--sah-border);
+  border-bottom-width: 3px;
+  border-radius: 6px;
+}
+
+.sah-key:hover {
+  border-color: var(--sah-accent);
+}
+
+.sah-key.sah-key-on {
+  background: var(--sah-accent);
+  border-color: var(--sah-accent);
+  color: #fff;
+}
+
+.sah-key:focus-visible {
+  outline: 2px solid var(--sah-accent);
+  outline-offset: 2px;
+}
+
+.sah-note[hidden],
+.sah-require[hidden] {
+  display: none;
+}
+
+.sah-require {
+  margin: 2px 0 8px calc(10.5em + 12px);
+}
+
+/* Dialog */
+.sah-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.sah-dialog {
+  position: relative;
+  box-sizing: border-box;
+  width: min(860px, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 18px 24px;
+  color: var(--colorFg, #e8e8e8);
+  background: var(--colorBg, #2b2b2b);
+  border: 1px solid var(--colorBorder, rgba(127, 127, 127, 0.35));
+  border-radius: calc(var(--radius, 6px) * 1.5);
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.5);
+}
+
+.sah-close {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  padding: 0 9px;
+  font-size: 1.3em;
+  line-height: 1.5;
+}

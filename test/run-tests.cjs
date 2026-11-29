@@ -1,0 +1,862 @@
+/**
+ * Behaviour tests for Smart Auto-Hide against test/mock-vivaldi.html.
+ *
+ *   npm install          (installs Playwright)
+ *   npx playwright install chromium   (once, or set CHROME_PATH to an installed Chrome)
+ *   npm test
+ *
+ * These tests check the mod's own logic (state machine, geometry, settings UI).
+ * They do not replace testing in a real Vivaldi.
+ */
+'use strict';
+const path = require('path');
+const http = require('http');
+const fs = require('fs');
+const { chromium } = require('playwright');
+
+// Serve the repo over http so that several pages share one origin – like all Vivaldi windows do.
+const ROOT = path.resolve(__dirname, '..');
+const server = http.createServer((req, res) => {
+  const file = path.join(ROOT, decodeURIComponent(req.url.split('?')[0]));
+  if (!file.startsWith(ROOT) || !fs.existsSync(file)) { res.writeHead(404); return res.end(); }
+  const type = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }[path.extname(file)] || 'text/plain';
+  res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
+  fs.createReadStream(file).pipe(res);
+});
+let BASE = '';
+let URL = '';
+const results = [];
+let page;
+
+async function test(name, fn) {
+  try { await fn(); results.push([true, name]); console.log('  ✔', name); }
+  catch (err) { results.push([false, name]); console.log('  ✖', name, '\n     ', err.message); }
+}
+function assert(cond, msg) { if (!cond) throw new Error(msg); }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const attr = name => page.evaluate(n => document.documentElement.getAttribute(n), name);
+const rect = sel => page.evaluate(s => { const r = document.querySelector(s).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, r: r.right, b: r.bottom }; }, sel);
+const status = () => page.evaluate(() => window.SmartAutoHide.status());
+const settings = () => page.evaluate(() => window.SmartAutoHide.settings);
+
+let ctx;
+async function freshPage() {
+  if (page) await page.close();
+  page = await ctx.newPage();
+  page.on('pageerror', e => { throw new Error('page error: ' + e.message); });
+  await page.goto(URL);
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.waitForFunction(() => window.SmartAutoHide && document.documentElement.hasAttribute('data-sah-active'));
+  await sleep(100);
+}
+
+(async () => {
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  BASE = `http://127.0.0.1:${server.address().port}`;
+  URL = `${BASE}/test/mock-vivaldi.html`;
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined });
+  // One context = one profile: all pages share storage, like all windows of one Vivaldi profile.
+  // Screen larger than the window, like a maximized window above a taskbar (not fullscreen).
+  ctx = await browser.newContext({ viewport: { width: 1600, height: 900 }, screen: { width: 1920, height: 1080 } });
+  // Simulate the author's setup: several monitors side by side.
+  await ctx.addInitScript(() => Object.defineProperty(screen, 'isExtended', { get: () => true }));
+  await freshPage(browser);
+  const errors = [];
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+
+  console.log('Layout');
+  await test('idle means idle: no layout scans while nothing changes', async () => {
+    await sleep(3000);                                              // let startup follow-up scans pass
+    const since = await page.evaluate(() => performance.now() / 1000);
+    await sleep(2000);
+    const scans = await page.evaluate(s => JSON.parse(window.SmartAutoHide.report()).trace.filter(l => parseFloat(l) >= s && / scan /.test(l)).length, since);
+    assert(scans === 0, `${scans} scans in 2 s without any change`);
+  });
+  await test('fresh install (no saved settings): settings UI opens without errors', async () => {
+    const r = await page.evaluate(() => {
+      try { window.SmartAutoHide.openSettings(); } catch (e) { return 'error: ' + e.message; }
+      const ok = !!document.querySelector('.sah-dialog .sah-zone[data-edge="left"] .sah-range-row');
+      document.querySelector('.sah-dialog .sah-close').click();
+      return ok ? 'ok' : 'no controls';
+    });
+    assert(r === 'ok', r);
+    const look = await page.evaluate(() => window.SmartAutoHide.settings.zones.left.look);
+    assert(look && look.opacity === 80 && look.gap === 6, 'per-edge look missing: ' + JSON.stringify(look));
+  });
+  await test('detects bars per edge (layout-agnostic)', async () => {
+    const s = await status();
+    assert(s.active, 'mod not active');
+    assert(s.edges.top.bars.join() === '.mainbar,.bookmark-bar', 'top: ' + s.edges.top.bars);
+    assert(s.edges.left.bars.join() === '.tabbar-wrapper', 'left: ' + s.edges.left.bars);
+    assert(s.edges.right.bars.join() === '#panels-container', 'right: ' + s.edges.right.bars);
+    assert(s.edges.bottom.bars.length === 0, 'bottom should be empty (status bar off)');
+  });
+  await test('hidden bars are off-screen and the page fills the window', async () => {
+    const mb = await rect('.mainbar'), bb = await rect('.bookmark-bar'), tb = await rect('.tabbar-wrapper'), pc = await rect('#panels-container'), wc = await rect('#webview-container');
+    assert(mb.b <= 0 && bb.b <= 0, `top bars visible: ${mb.b}/${bb.b}`);
+    assert(tb.r <= 0, 'tab bar visible ' + tb.r);
+    assert(pc.x >= 1600, 'panels visible ' + pc.x);
+    assert(wc.x === 0 && wc.y === 0 && wc.w === 1600 && wc.h === 900, 'webview-container ' + JSON.stringify(wc));
+  });
+  await test('no trigger strip at an edge without toolbar', async () => {
+    const n = await page.evaluate(() => document.querySelectorAll('.sah-strip').length);
+    assert(n === 3, 'expected 3 strips, got ' + n);
+  });
+
+  console.log('Open delay / passing by');
+  await test('passing over the left edge quickly (monitor switch) does NOT open', async () => {
+    await page.mouse.move(800, 450);
+    await page.mouse.move(1, 450);
+    await sleep(60);
+    await page.mouse.move(600, 450);
+    await sleep(600);
+    assert((await attr('data-sah-left')) === null, 'left opened');
+  });
+  await test('resting at the left edge opens after the delay', async () => {
+    await page.mouse.move(1, 450);
+    await sleep(250);
+    assert((await attr('data-sah-left')) === null, 'opened too early');
+    await sleep(300);
+    assert((await attr('data-sah-left')) === 'open', 'did not open');
+    await sleep(250);
+    const tb = await rect('.tabbar-wrapper');
+    // floating tile: 6 px gap, full height (top bars are auto-hidden too)
+    assert(Math.round(tb.x) === 6 && Math.round(tb.y) === 6 && Math.round(tb.w) === 250 && Math.round(tb.h) === 888, 'tab bar tile ' + JSON.stringify(tb));
+  });
+  await test('staying on the open bar keeps it open', async () => {
+    await page.mouse.move(120, 400);
+    await sleep(900);
+    assert((await attr('data-sah-left')) === 'open', 'closed while hovered');
+  });
+  await test('leaving the bar closes after the close delay (not before)', async () => {
+    await page.mouse.move(900, 450);
+    await sleep(150);
+    assert((await attr('data-sah-left')) === 'open', 'closed too early');
+    await sleep(450);
+    assert((await attr('data-sah-left')) === null, 'did not close');
+  });
+  await test('top edge: both top bars slide in as one floating tile', async () => {
+    await page.mouse.move(800, 1);
+    await sleep(400);
+    assert((await attr('data-sah-top')) === 'open', 'top did not open');
+    await sleep(250);
+    const mb = await rect('.mainbar'), bb = await rect('.bookmark-bar');
+    assert(Math.round(mb.y) === 6 && Math.round(mb.x) === 6 && Math.round(bb.y) === 53 && Math.round(mb.w) === 1588, `mainbar ${mb.x}/${mb.y}/${mb.w}, bookmarks ${bb.y}`);
+    const radius = await page.evaluate(() => [getComputedStyle(document.querySelector('.mainbar')).borderRadius, getComputedStyle(document.querySelector('.bookmark-bar')).borderRadius]);
+    assert(radius[0] === '6px 6px 0px 0px' && radius[1] === '0px 0px 10px 10px', 'bar corners ' + radius);
+    await page.mouse.move(800, 600);
+    await sleep(700);
+    assert((await attr('data-sah-top')) === null, 'top did not close');
+  });
+  await test('clicking the edge opens immediately', async () => {
+    await page.mouse.move(1599, 300);
+    await page.mouse.down(); await page.mouse.up();
+    await sleep(30);
+    assert((await attr('data-sah-right')) === 'open', 'right did not open on click');
+    await page.mouse.move(800, 300);
+    await sleep(800);
+  });
+
+  console.log('Anti-stuck');
+  await test('clicking into the page closes everything at once', async () => {
+    await page.mouse.move(800, 1); await sleep(400);
+    assert((await attr('data-sah-top')) === 'open', 'precondition');
+    await page.mouse.move(800, 400);                                // onto the page (close delay still running)
+    await page.evaluate(() => {
+      // Real Vivaldi: the click goes to another process; we only see the focus change.
+      document.getElementById('page').focus();
+    });
+    await sleep(50);
+    assert((await attr('data-sah-top')) === null, 'top still open');
+  });
+  await test('clicking a tab (which focuses the page) does NOT close the tab bar', async () => {
+    await page.mouse.move(1, 450); await sleep(550);
+    await page.click('#tab2');
+    await sleep(300);
+    assert((await attr('data-sah-left')) === 'open', 'tab bar closed on tab click');
+    await page.mouse.move(900, 450); await sleep(700);
+  });
+  await test('leaving the window closes immediately', async () => {
+    await page.mouse.move(1, 450); await sleep(550);
+    assert((await attr('data-sah-left')) === 'open', 'precondition');
+    await page.evaluate(() => {
+      const el = document.querySelector('#tab1');
+      el.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, clientX: -3, clientY: 450, relatedTarget: null }));
+    });
+    await sleep(30);
+    assert((await attr('data-sah-left')) === null, 'still open after leaving the window');
+  });
+  await test('watchdog closes a bar whose "mouse left" event was lost', async () => {
+    await page.evaluate(() => {
+      // Open via keyboard focus, then blur without any pointer event.
+      document.getElementById('panel-search').focus();
+    });
+    await sleep(50);
+    assert((await attr('data-sah-right')) === 'open', 'focus did not reveal');
+    await page.evaluate(() => document.getElementById('panel-search').blur());
+    await page.mouse.move(800, 450);
+    await sleep(1200);
+    assert((await attr('data-sah-right')) === null, 'watchdog did not close');
+  });
+  await test('Esc closes everything', async () => {
+    await page.mouse.move(800, 1); await sleep(400);
+    await page.keyboard.press('Escape');
+    await sleep(30);
+    assert((await attr('data-sah-top')) === null, 'Esc did not close');
+    await page.mouse.move(800, 450); await sleep(500);
+  });
+
+  console.log('Typing guard');
+  await test('stays open while typing in the address bar, even with the mouse away', async () => {
+    await page.mouse.move(800, 1); await sleep(400);
+    await page.click('#url');
+    await page.keyboard.type('vivaldi forum');
+    await page.mouse.move(800, 600);
+    await sleep(1200);
+    assert((await attr('data-sah-top')) === 'open', 'closed while typing');
+  });
+  await test('...and closes once typing has been idle for a while', async () => {
+    await sleep(6500);
+    assert((await attr('data-sah-top')) === null, 'still open after typing idle');
+  });
+  await test('typing into the (hidden) focused field shows the bar again', async () => {
+    await page.keyboard.type('x');
+    await sleep(30);
+    assert((await attr('data-sah-top')) === 'open', 'did not reveal on typing');
+    await page.evaluate(() => document.getElementById('page').focus());
+    await sleep(50);
+  });
+
+  console.log('Fixes 0.2.0');
+  await test('one background tile per edge, bars transparent (no seam), theme colour', async () => {
+    await page.mouse.move(800, 300); await sleep(500);              // let the previous test's cooldown pass
+    await page.mouse.move(800, 1); await sleep(400);
+    const r = await page.evaluate(() => {
+      const tile = document.querySelectorAll('.sah-tile[data-sah-tile="top"]');
+      const cs = el => getComputedStyle(el);
+      const t = tile[0], tr = t.getBoundingClientRect();
+      return {
+        tiles: tile.length,
+        tileBg: cs(t).backgroundColor, tileBlur: cs(t).backdropFilter, tileRadius: cs(t).borderRadius,
+        tileRect: [tr.x, tr.y, tr.width, tr.height].map(Math.round).join(','),
+        barBg: [cs(document.querySelector('.mainbar')).backgroundColor, cs(document.querySelector('.bookmark-bar')).backgroundColor],
+        barBlur: cs(document.querySelector('.mainbar')).backdropFilter,
+        source: window.SmartAutoHide.status().edges.top,
+        report: JSON.parse(window.SmartAutoHide.report()).colors.edges.top.tile,
+      };
+    });
+    assert(r.tiles === 1, 'tiles ' + r.tiles);
+    assert(r.barBg.every(b => b === 'rgba(0, 0, 0, 0)') && r.barBlur === 'none', 'bars not transparent: ' + r.barBg + ' / ' + r.barBlur);
+    assert(r.tileRect === '6,6,1588,77', 'tile rect ' + r.tileRect);   // +1 px below the bookmarks
+    // the colour Vivaldi's own auto-hide uses (read from its CSS), at our 80 %
+    assert(r.tileBg === 'rgba(60, 50, 70, 0.8)', 'tile colour ' + r.tileBg + ' ' + JSON.stringify(r.report));
+    assert(/blur\(20px\)/.test(r.tileBlur), 'no frosted glass on the tile: ' + r.tileBlur);
+    // corners facing the window edge are capped by the 6 px gap
+    assert(r.tileRadius === '6px 6px 10px 10px', 'tile radius ' + r.tileRadius);
+    await page.mouse.move(800, 600); await sleep(700);
+  });
+  await test('every edge uses the same colour (Vivaldi\u2019s auto-hide colour); translucent inner parts are cleared', async () => {
+    await page.mouse.move(1, 450); await sleep(550);
+    const r = await page.evaluate(() => ({
+      bg: getComputedStyle(document.querySelector('.sah-tile[data-sah-tile="left"]')).backgroundColor,
+      inner: getComputedStyle(document.getElementById('tabs-tabbar-container')).backgroundColor,
+    }));
+    assert(r.bg === 'rgba(60, 50, 70, 0.8)', 'left tile ' + r.bg);
+    assert(r.inner === 'rgba(0, 0, 0, 0)', 'semi-transparent tab list not cleared: ' + r.inner);
+    await page.mouse.move(900, 450); await sleep(700);
+  });
+  await test('without Vivaldi auto-hide styles every edge uses the theme background (--colorBg)', async () => {
+    await page.evaluate(() => { document.getElementById('vivaldi-autohide-css').sheet.disabled = true; window.SmartAutoHide.rescan(); });
+    await page.mouse.move(1, 450); await sleep(550);
+    const bg = await page.evaluate(() => getComputedStyle(document.querySelector('.sah-tile[data-sah-tile="left"]')).backgroundColor);
+    await page.evaluate(() => { document.getElementById('vivaldi-autohide-css').sheet.disabled = false; window.SmartAutoHide.rescan(); });
+    assert(bg === 'rgba(54, 53, 54, 0.8)', 'left tile ' + bg);
+    await page.mouse.move(900, 450); await sleep(700);
+  });
+  await test('a panel with its own solid background makes its edge solid in exactly that colour', async () => {
+    await page.mouse.move(1599, 450); await sleep(600);
+    const r = await page.evaluate(() => {
+      const t = document.querySelector('.sah-tile[data-sah-tile="right"]');
+      return { bg: getComputedStyle(t).backgroundColor, blur: getComputedStyle(t).backdropFilter,
+        innerRadius: getComputedStyle(document.querySelector('.panel-group')).borderRadius };
+    });
+    assert(r.bg === 'rgb(64, 64, 64)' && r.blur === 'none', JSON.stringify(r));
+    // the panel is the inner (left) part of the tile → it gets the tile's left corners
+    assert(r.innerRadius === '10px 0px 0px 10px', 'panel corners ' + r.innerRadius);
+    await page.mouse.move(800, 450); await sleep(700);
+  });
+  await test('opacity applies to the tile; 100 % switches the blur off', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ look: { opacity: 60 } }));
+    const v = await page.evaluate(() => getComputedStyle(document.querySelector('.sah-tile[data-sah-tile="top"]')).backgroundColor);
+    assert(v === 'rgba(60, 50, 70, 0.6)', v);
+    await page.evaluate(() => window.SmartAutoHide.set({ look: { opacity: 100 } }));
+    const glass = await page.evaluate(() => getComputedStyle(document.querySelector('.sah-tile[data-sah-tile="top"]')).backdropFilter);
+    assert(glass === 'none', 'glass should be off when solid: ' + glass);
+    await page.evaluate(() => window.SmartAutoHide.set({ look: { opacity: 80 } }));
+  });
+  await test('gap 0: the tile is really flush (outer corners square, inner corners round)', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ look: { gap: 0 } }));
+    const r = await page.evaluate(() => {
+      const t = document.querySelector('.sah-tile[data-sah-tile="top"]');
+      const tr = t.getBoundingClientRect();
+      return { radius: getComputedStyle(t).borderRadius, rect: [tr.y, tr.x, tr.width].map(Math.round).join(',') };
+    });
+    assert(r.radius === '0px 0px 10px 10px', 'radius ' + r.radius);
+    await page.evaluate(() => window.SmartAutoHide.set({ look: { gap: 6 } }));
+  });
+  await test('a bar that is rendered with 0 px and sized later (no DOM change) is detected', async () => {
+    await page.evaluate(() => {
+      // Like Vivaldi: a bar is (re)rendered empty first, then sized via style only.
+      const old = document.querySelector('.tabbar-wrapper');
+      const fresh = old.cloneNode(true);
+      fresh.removeAttribute('data-sah-zone'); fresh.removeAttribute('data-sah-id');
+      fresh.querySelector('#tabs-tabbar-container').style.width = '0px';
+      old.replaceWith(fresh);
+    });
+    await sleep(3000);                                            // let the follow-up scans pass
+    assert((await status()).edges.left.bars.length === 0, 'zero-width bar listed');
+    await page.evaluate(() => { document.getElementById('tabs-tabbar-container').style.width = '250px'; });
+    await sleep(400);
+    const s = await status();
+    assert(s.edges.left.bars.join() === '.tabbar-wrapper', 'not detected: ' + JSON.stringify(s.candidates));
+  });
+  await test('anti-stuck timeout closes a bar the browser still reports as hovered', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ staleHoverMs: 1500 }));
+    await page.mouse.move(800, 1); await sleep(300);
+    await page.mouse.move(800, 20); await sleep(200);           // on the bar, then the mouse "freezes"
+    assert((await attr('data-sah-top')) === 'open', 'precondition');
+    await sleep(1000);
+    assert((await attr('data-sah-top')) === 'open', 'closed too early');
+    await sleep(1400);
+    assert((await attr('data-sah-top')) === null, 'not closed by anti-stuck timeout');
+  });
+  await test('...and does not flicker back open while the mouse rests at the edge', async () => {
+    await page.mouse.move(800, 1); await sleep(300);              // reopen
+    assert((await attr('data-sah-top')) === 'open', 'precondition');
+    await sleep(2600);                                            // stale close while resting at the edge
+    assert((await attr('data-sah-top')) === null, 'not closed');
+    await sleep(600);
+    assert((await attr('data-sah-top')) === null, 'flickered back open without mouse movement');
+    await page.mouse.move(801, 1); await sleep(300);              // real movement → opens again
+    assert((await attr('data-sah-top')) === 'open', 'did not reopen after moving');
+    await page.mouse.move(800, 600); await sleep(700);
+    await page.evaluate(() => window.SmartAutoHide.set({ staleHoverMs: 6000 }));
+  });
+  await test('window-drag area inside a bar does not close it', async () => {
+    await page.mouse.move(800, 1); await sleep(300);
+    await page.mouse.move(800, 25); await sleep(100);
+    await page.evaluate(() => document.querySelector('.mainbar').dispatchEvent(
+      new PointerEvent('pointerout', { bubbles: true, clientX: 800, clientY: 25, relatedTarget: null })));
+    await sleep(800);
+    assert((await attr('data-sah-top')) === 'open', 'closed on drag area');
+    assert((await status()).edges.top.staysOpenBecause === 'hold:nc', 'drag area not recognised as part of the bar');
+    await page.mouse.move(800, 600);                              // back from the drag area onto the page
+    await sleep(700);
+    assert((await attr('data-sah-top')) === null, 'did not close after leaving the drag area');
+  });
+  await test('leaving a maximized window sideways (other monitor) closes immediately', async () => {
+    await page.mouse.move(1, 450); await sleep(550);
+    assert((await attr('data-sah-left')) === 'open', 'precondition');
+    await page.evaluate(() => document.querySelector('#tab1').dispatchEvent(
+      new PointerEvent('pointerout', { bubbles: true, clientX: 5, clientY: 450, relatedTarget: null })));
+    await sleep(30);
+    assert((await attr('data-sah-left')) === null, 'still open');
+    await page.mouse.move(800, 450); await sleep(500);
+  });
+  await test('report() contains a trace of decisions', async () => {
+    const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
+    assert(r.version === '0.8.0' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
+  });
+
+  console.log('Window frame & layout (0.4.0)');
+  const exitAt = (sel, x, y) => page.evaluate(([sel, x, y]) => {
+    const el = document.querySelector(sel);
+    el.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, clientX: x, clientY: y, relatedTarget: null }));
+    el.dispatchEvent(new PointerEvent('pointerleave', { bubbles: false, clientX: x, clientY: y, relatedTarget: null }));
+  }, [sel, x, y]);
+  await test('maximized: touching the top pixel (window frame) keeps the top bar open', async () => {
+    await page.mouse.move(800, 1); await sleep(400);
+    assert((await attr('data-sah-top')) === 'open', 'precondition');
+    await exitAt('.sah-strip[data-edge="top"]', 800, 0);           // Windows: top row = frame
+    await sleep(900);
+    assert((await attr('data-sah-top')) === 'open', 'closed by the window frame');
+    assert((await status()).edges.top.staysOpenBecause === 'hold:wall', 'not treated as the edge');
+    await page.mouse.move(800, 30); await sleep(700);              // back down onto the bar
+    assert((await attr('data-sah-top')) === 'open', 'closed after coming back from the frame');
+    await page.mouse.move(800, 600); await sleep(700);
+    assert((await attr('data-sah-top')) === null, 'did not close on the page');
+  });
+  await test('maximized: going straight into the top pixel still opens the bar (no flash)', async () => {
+    await page.mouse.move(800, 1);                                  // enters the strip → armed
+    await exitAt('.sah-strip[data-edge="top"]', 800, 0);           // ...and immediately into the frame
+    await sleep(350);
+    assert((await attr('data-sah-top')) === 'open', 'disarmed by the frame');
+    await page.mouse.move(800, 600); await sleep(700);
+  });
+  await test('normal window: resize border waits a moment, then closes', async () => {
+    await page.evaluate(() => document.getElementById('browser').classList.remove('maximized'));
+    await sleep(200);
+    await page.mouse.move(1, 450); await sleep(550);
+    assert((await attr('data-sah-left')) === 'open', 'precondition');
+    await exitAt('#tab1', 2, 450);
+    await sleep(250);
+    assert((await attr('data-sah-left')) === 'open', 'closed instantly on the resize border');
+    await sleep(500);
+    assert((await attr('data-sah-left')) === null, 'did not close after leaving the window');
+  });
+  await test('normal window: coming back from the resize border keeps the bar open', async () => {
+    await page.mouse.move(1, 450); await sleep(550);
+    await page.mouse.move(100, 450); await sleep(50);
+    await exitAt('#tab1', 2, 450);
+    await sleep(150);
+    await page.mouse.move(120, 460);                                // back on the tab bar
+    await sleep(900);
+    assert((await attr('data-sah-left')) === 'open', 'closed although the mouse came back');
+    await page.mouse.move(900, 450); await sleep(700);
+    await page.evaluate(() => document.getElementById('browser').classList.add('maximized'));
+    await sleep(200);
+  });
+  await test('normal window: slowly reaching the edge through the resize border opens the bar', async () => {
+    await page.evaluate(() => document.getElementById('browser').classList.remove('maximized'));
+    await sleep(200);
+    await page.mouse.move(300, 450); await sleep(100);
+    await exitAt('#page', 3, 450);                                  // into Windows' resize border at the left
+    await sleep(150);
+    assert((await attr('data-sah-left')) === null, 'opened before the delay');
+    await sleep(400);
+    assert((await attr('data-sah-left')) === 'open', 'did not open from the resize border');
+    await page.mouse.move(120, 450); await sleep(900);              // onto the bar
+    assert((await attr('data-sah-left')) === 'open', 'closed although the mouse is on the bar');
+    await page.mouse.move(900, 450); await sleep(700);
+  });
+  await test('normal window: touching the resize border and coming straight back does not open', async () => {
+    await page.mouse.move(300, 450); await sleep(100);
+    await exitAt('#page', 3, 450);
+    await sleep(100);
+    await page.mouse.move(310, 450);                                // back onto the page
+    await sleep(600);
+    assert((await attr('data-sah-left')) === null, 'opened although the mouse came back to the page');
+    await page.evaluate(() => document.getElementById('browser').classList.add('maximized'));
+    await sleep(200);
+  });
+  await test('only one toolbar at a time: opening the top closes the left (like Vivaldi)', async () => {
+    await page.mouse.move(1, 450); await sleep(550);
+    assert((await attr('data-sah-left')) === 'open', 'precondition');
+    await page.mouse.move(100, 200); await page.mouse.move(100, 1);  // up along the tab bar to the top edge
+    await sleep(220);   // top opens after 150 ms; the left bar's own close delay (350 ms) has NOT run out yet
+    assert((await attr('data-sah-top')) === 'open' && (await attr('data-sah-left')) === null,
+      `top ${await attr('data-sah-top')}, left ${await attr('data-sah-left')}`);
+    await page.mouse.move(800, 600); await sleep(700);
+  });
+  await test('settings: edge cards start collapsed, show a summary and remember being opened', async () => {
+    const r = await page.evaluate(() => {
+      window.SmartAutoHide.openSettings();
+      const card = document.querySelector('.sah-dialog .sah-zone[data-edge="top"]');
+      return { open: card.open, status: card.querySelector('.sah-summary-status').textContent };
+    });
+    assert(!r.open, 'card should start collapsed');
+    assert(/150 ms .* 350 ms .* 3 px/.test(r.status), 'summary ' + r.status);
+    await page.click('.sah-dialog .sah-zone[data-edge="left"] summary');
+    await page.click('.sah-dialog .sah-close');
+    const reopened = await page.evaluate(() => {
+      window.SmartAutoHide.openSettings();
+      return document.querySelector('.sah-dialog .sah-zone[data-edge="left"]').open;
+    });
+    assert(reopened, 'open state not remembered');
+  });
+  await test('appearance: global by default, the per-edge sections are not shown', async () => {
+    const r = await page.evaluate(() => {
+      const ui = document.querySelector('.sah-dialog .sah-settings');
+      const edge = ui.querySelector('.sah-zone[data-edge="left"] .sah-edge-look');
+      const global = ui.querySelector('.sah-global-look');
+      return { edgeHidden: edge.hidden && edge.offsetParent === null, globalShown: !global.hidden && global.offsetParent !== null,
+        rows: edge.querySelectorAll('.sah-range-row').length };
+    });
+    assert(r.edgeHidden && r.globalShown && r.rows === 5, JSON.stringify(r));
+  });
+  await test('"per edge" on: edge sections appear, global section disappears – and all values are kept', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ look: { opacity: 70 } }));
+    await page.locator('.sah-dialog').getByLabel('Set appearance per edge').check();
+    await sleep(100);
+    const r = await page.evaluate(() => {
+      const ui = document.querySelector('.sah-dialog .sah-settings');
+      return {
+        perEdge: window.SmartAutoHide.settings.lookPerEdge,
+        edgeShown: !ui.querySelector('.sah-zone[data-edge="left"] .sah-edge-look').hidden,
+        globalHidden: ui.querySelector('.sah-global-look').hidden,
+        leftStartsFromGlobal: window.SmartAutoHide.settings.zones.left.look.opacity === 70,
+      };
+    });
+    assert(r.perEdge && r.edgeShown && r.globalHidden && r.leftStartsFromGlobal, JSON.stringify(r));
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { left: { look: { opacity: 40 } } } }));
+    await page.locator('.sah-dialog').getByLabel('Set appearance per edge').uncheck();
+    await page.locator('.sah-dialog').getByLabel('Set appearance per edge').check();
+    const kept = await page.evaluate(() => [window.SmartAutoHide.settings.look.opacity, window.SmartAutoHide.settings.zones.left.look.opacity]);
+    assert(kept[0] === 70 && kept[1] === 40, 'values lost: ' + kept);
+  });
+  await test('instant-open key: pick it as a keycap, then holding it opens without delay', async () => {
+    await page.click('.sah-dialog .sah-key[data-key="ctrl"]');
+    const on = await page.evaluate(() => [window.SmartAutoHide.settings.instantModifier,
+      document.querySelector('.sah-dialog .sah-key[data-key="ctrl"]').getAttribute('aria-checked')]);
+    assert(on[0] === 'ctrl' && on[1] === 'true', JSON.stringify(on));
+    await page.click('.sah-dialog .sah-close');
+    await page.mouse.move(900, 450); await sleep(600);
+    await page.keyboard.down('Control');
+    await page.mouse.move(1, 450);
+    await sleep(80);                                                // far below the 400 ms delay
+    const open = await attr('data-sah-left');
+    await page.keyboard.up('Control');
+    assert(open === 'open', 'did not open instantly');
+    await page.evaluate(() => window.SmartAutoHide.set({ instantModifier: 'none' }));
+    await page.mouse.move(900, 450); await sleep(700);
+    await page.evaluate(() => window.SmartAutoHide.openSettings());
+  });
+  await test('reset is red and needs a second click', async () => {
+    const r = await page.evaluate(() => {
+      const b = [...document.querySelectorAll('.sah-dialog .sah-actions .sah-btn')].pop();
+      const red = getComputedStyle(b).color;
+      b.click();
+      return { red, armedText: b.textContent, armed: b.classList.contains('sah-danger'), perEdge: window.SmartAutoHide.settings.lookPerEdge };
+    });
+    assert(r.red === 'rgb(229, 72, 77)' && r.armed && r.perEdge === true, 'first click must only arm: ' + JSON.stringify(r));
+  });
+  await test('per edge: blur and animation speed differ between edges', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ lookPerEdge: true, zones: { left: { look: { blur: 0 } }, top: { look: { animationMs: 500 } } } }));
+    await sleep(150);                                               // relayout briefly disables transitions
+    const f = await page.evaluate(() => ({
+      left: getComputedStyle(document.querySelector('.sah-tile[data-sah-tile="left"]')).backdropFilter,
+      top: getComputedStyle(document.querySelector('.sah-tile[data-sah-tile="top"]')).backdropFilter,
+      topAnim: getComputedStyle(document.querySelector('.mainbar')).transitionDuration,
+      leftAnim: getComputedStyle(document.querySelector('.tabbar-wrapper')).transitionDuration,
+    }));
+    assert(f.left === 'none' && /blur\(20px\)/.test(f.top), 'filters ' + JSON.stringify(f));
+    assert(f.topAnim === '0.5s' && f.leftAnim === '0.16s', 'animation ' + JSON.stringify(f));
+    await page.evaluate(() => window.SmartAutoHide.set({ lookPerEdge: false }));
+    await page.click('.sah-dialog .sah-close');
+    await sleep(100);
+    assert(await page.evaluate(() => !document.querySelector('.sah-backdrop')), 'dialog still open');
+  });
+  await test('settings from 0.4 are migrated (global look from the top edge, per-edge values kept)', async () => {
+    await sleep(400);                                               // let pending saves finish
+    await page.evaluate(() => {
+      const old = JSON.parse(localStorage.getItem('smartAutoHide.settings.v1'));
+      delete old.look; delete old.lookPerEdge;
+      for (const e of ['top', 'left', 'right', 'bottom']) delete old.zones[e].look;
+      Object.assign(old.zones.top, { opacity: 55, blur: 7 });
+      Object.assign(old.zones.left, { opacity: 30, blur: 0 });
+      Object.assign(old, { tileGap: 3, tileRadius: 4, animationMs: 90 });
+      localStorage.setItem('smartAutoHide.settings.v1', JSON.stringify(old));
+    });
+    const p2 = await ctx.newPage();
+    await p2.goto(URL);
+    await p2.waitForFunction(() => window.SmartAutoHide);
+    const st = await p2.evaluate(() => window.SmartAutoHide.settings);
+    await p2.close();
+    const L = st.look, LL = st.zones.left.look;
+    assert(!st.lookPerEdge && L.opacity === 55 && L.blur === 7 && L.gap === 3 && L.radius === 4 && L.animationMs === 90, 'global ' + JSON.stringify(L));
+    assert(LL.opacity === 30 && LL.blur === 0 && LL.gap === 3, 'left ' + JSON.stringify(LL));
+    await page.evaluate(() => window.SmartAutoHide.reset());
+    await sleep(200);
+  });
+  await test('installer option: no section in Vivaldi\u2019s settings page', async () => {
+    const p2 = await ctx.newPage();
+    await p2.addInitScript(() => { window.SmartAutoHideConfig = { settingsPage: false }; });
+    await p2.goto(URL);
+    await p2.waitForFunction(() => window.SmartAutoHide);
+    await p2.evaluate(() => window.openMockSettings());
+    await sleep(600);
+    const r = await p2.evaluate(() => ({ inline: !!document.querySelector('.sah-mode-inline'), page: window.SmartAutoHide.status().settingsPage }));
+    await p2.close();
+    assert(!r.inline && r.page === false, JSON.stringify(r));
+  });
+
+  console.log('Animation (0.6.0)');
+  await test('bars and tile slide as ONE block (aligned mid-animation)', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ look: { animationMs: 2000 } }));
+    await sleep(300);
+    await page.mouse.move(800, 300); await sleep(300);
+    await page.mouse.move(800, 1);
+    await sleep(150 + 600);                                         // open delay + part of the animation
+    const r = await page.evaluate(() => {
+      const y = sel => document.querySelector(sel).getBoundingClientRect();
+      const t = y('.sah-tile[data-sah-tile="top"]'), m = y('.mainbar'), b = y('.bookmark-bar');
+      return { tileTop: t.top, mainTop: m.top, tileBottom: t.bottom, bookBottom: b.bottom };
+    });
+    assert(r.tileTop < 5, 'not mid-animation any more: ' + JSON.stringify(r) + JSON.stringify(await settings()).slice(0, 400));
+    assert(Math.abs(r.tileTop - r.mainTop) < 0.5 && Math.abs(r.tileBottom - 1 - r.bookBottom) < 0.5, 'drifting apart: ' + JSON.stringify(r));
+    await page.mouse.move(800, 600); await sleep(2800);
+  });
+  await test('the tile ignores Vivaldi\u2019s own styles (speed and colour stay ours)', async () => {
+    await page.addStyleTag({ content: '#main > div, .inner > div { transition: transform 50ms linear; background: rgb(255, 0, 0); }' });
+    await sleep(100);
+    const r = await page.evaluate(() => {
+      const cs = getComputedStyle(document.querySelector('.sah-tile[data-sah-tile="top"]'));
+      return { dur: cs.transitionDuration, bg: cs.backgroundColor };
+    });
+    assert(r.dur === '2s' && r.bg !== 'rgb(255, 0, 0)', JSON.stringify(r));
+    await page.evaluate(() => { const st = [...document.querySelectorAll('style')].pop(); st.remove(); });
+  });
+  await test('long animation + wide trigger zone: no open/close flicker while resting in the zone', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ look: { animationMs: 3000 }, zones: { top: { triggerSize: 40, openDelay: 60 } } }));
+    await sleep(300);
+    await page.mouse.move(800, 300); await sleep(300);
+    const since = await page.evaluate(() => performance.now() / 1000);
+    await page.mouse.move(800, 20);                                 // inside the 40 px zone, below the gap
+    await sleep(800);
+    const strip = await page.evaluate(() => document.querySelector('.sah-strip[data-edge="top"]').getBoundingClientRect().height);
+    assert(strip === 40, 'strip shrank while the bar was still sliding in: ' + strip);
+    await sleep(3200);
+    const r = await page.evaluate(since => {
+      const tr = JSON.parse(window.SmartAutoHide.report()).trace.filter(l => parseFloat(l) >= since);
+      return { open: document.documentElement.getAttribute('data-sah-top'), closes: tr.filter(l => / top closed/.test(l)).length,
+        opens: tr.filter(l => / top open /.test(l)).length,
+        strip: document.querySelector('.sah-strip[data-edge="top"]').getBoundingClientRect().height };
+    }, since);
+    assert(r.open === 'open' && r.closes === 0 && r.opens === 1, 'flicker: ' + JSON.stringify(r));
+    assert(r.strip === 6, 'strip should shrink to the gap after the animation: ' + r.strip);
+    await page.evaluate(() => window.SmartAutoHide.set({ look: { animationMs: 160 }, zones: { top: { triggerSize: 3, openDelay: 150 } } }));
+    await page.mouse.move(800, 600); await sleep(800);
+  });
+
+  await test('closing a tab with the middle mouse button keeps the tab bar open', async () => {
+    await page.mouse.move(1, 450); await sleep(550);
+    assert((await attr('data-sah-left')) === 'open', 'precondition');
+    const b = await page.locator('#tab2').boundingBox();
+    await page.mouse.move(b.x + 20, b.y + 8); await sleep(100);
+    await page.mouse.click(b.x + 20, b.y + 8, { button: 'middle' });
+    await sleep(900);                                               // the next page got the focus after 600 ms
+    assert((await attr('data-sah-left')) === 'open', 'tab bar closed after closing a tab');
+    await page.evaluate(() => { document.getElementById('tab2').style.visibility = ''; });
+    await page.mouse.move(900, 450); await sleep(700);
+  });
+  await test('switching tabs (e.g. Ctrl+Tab) while the mouse rests on the tab bar keeps it open', async () => {
+    await page.mouse.move(1, 450); await sleep(550);
+    await page.mouse.move(120, 300); await sleep(2500);             // resting on the bar for a while
+    await page.evaluate(() => { document.getElementById('page').blur(); document.getElementById('page').focus(); });
+    await sleep(100);
+    assert((await attr('data-sah-left')) === 'open', 'tab bar closed on tab switch');
+  });
+  await test('new tab: the address bar opens for typing and the tab bar closes', async () => {
+    await page.click('#newtab');
+    await sleep(100);
+    assert((await attr('data-sah-top')) === 'open' && (await attr('data-sah-left')) === null,
+      `top ${await attr('data-sah-top')}, left ${await attr('data-sah-left')}`);
+    await page.keyboard.type('vivaldi.com');
+    await page.evaluate(() => document.getElementById('page').focus());
+    await page.mouse.move(900, 450); await sleep(700);
+  });
+  await test('...but a real click into the page still closes it', async () => {
+    await page.mouse.move(1, 450); await sleep(550);
+    await page.mouse.move(700, 450); await sleep(50);
+    await page.evaluate(() => document.getElementById('page').blur());
+    await page.evaluate(() => document.getElementById('page').focus());
+    await sleep(50);
+    assert((await attr('data-sah-left')) === null, 'still open after clicking into the page');
+  });
+  await test('the page reaches the window edge where Vivaldi leaves a margin (auto-hidden edge)', async () => {
+    const r = await page.evaluate(() => {
+      const wv = document.getElementById('page').getBoundingClientRect();
+      return { right: Math.round(innerWidth - wv.right), insets: window.SmartAutoHide.status().pageInsets };
+    });
+    assert(r.right === 0, 'gap at the right edge: ' + JSON.stringify(r));
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { right: { enabled: false } } }));
+    const gap = await page.evaluate(() => Math.round(document.getElementById('webview-container').getBoundingClientRect().right - document.getElementById('page').getBoundingClientRect().right));
+    assert(gap === 6, 'Vivaldi\u2019s margin should be back when the edge is not auto-hidden: ' + gap);
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { right: { enabled: true } } }));
+  });
+
+  console.log('All platforms & forum requests (0.8.0)');
+  await test('normal window: entering from outside right next to an edge counts as touching it', async () => {
+    await page.evaluate(() => document.getElementById('browser').classList.remove('maximized'));
+    await sleep(200);
+    await page.mouse.move(1590, 450); await sleep(50);              // real pointer near the right edge
+    await page.evaluate(() => document.getElementById('page').dispatchEvent(
+      new PointerEvent('pointerover', { bubbles: true, clientX: 1590, clientY: 450, relatedTarget: null })));
+    await sleep(600);
+    assert((await attr('data-sah-right')) === 'open', 'did not open after entering at the edge');
+    await page.mouse.move(800, 450);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-right'), null, { timeout: 3000 });
+    await sleep(300);
+  });
+  await test('...but entering and moving on inward (e.g. from another monitor) does not open', async () => {
+    await page.mouse.move(1590, 450); await sleep(50);
+    await page.evaluate(() => document.getElementById('page').dispatchEvent(
+      new PointerEvent('pointerover', { bubbles: true, clientX: 1590, clientY: 450, relatedTarget: null })));
+    await page.mouse.move(1400, 450, { steps: 3 });
+    await sleep(700);
+    assert((await attr('data-sah-right')) === null, 'opened although the mouse moved on');
+    await page.evaluate(() => document.getElementById('browser').classList.add('maximized'));
+    await sleep(200);
+  });
+  await test('forum request: open ONLY while the key is held', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ instantModifier: 'ctrl', requireModifier: true }));
+    await page.mouse.move(900, 450); await sleep(300);
+    await page.mouse.move(1, 450); await sleep(700);
+    assert((await attr('data-sah-left')) === null, 'opened without the key');
+    await page.mouse.move(300, 450); await sleep(200);
+    await page.keyboard.down('Control');
+    await page.mouse.move(1, 450); await sleep(80);
+    const open = await attr('data-sah-left');
+    await page.keyboard.up('Control');
+    assert(open === 'open', 'did not open with the key');
+    await page.evaluate(() => window.SmartAutoHide.set({ instantModifier: 'none', requireModifier: false }));
+    await page.mouse.move(900, 450); await sleep(700);
+  });
+  await test('Windows: no Command/Super key offered; macOS: Command offered with Mac key names', async () => {
+    const win = await page.evaluate(() => { window.SmartAutoHide.openSettings();
+      const r = [...document.querySelectorAll('.sah-dialog .sah-key')].map(k => k.textContent);
+      document.querySelector('.sah-dialog .sah-close').click(); return r; });
+    assert(win.join() === 'None,Ctrl,Alt,Shift', 'windows keys ' + win);
+    const p2 = await ctx.newPage();
+    await p2.addInitScript(() => document.addEventListener('DOMContentLoaded', () => {
+      const b = document.getElementById('browser'); b.classList.remove('win'); b.classList.add('mac'); }));
+    await p2.goto(URL);
+    await p2.waitForFunction(() => window.SmartAutoHide);
+    await p2.waitForTimeout(500);                                   // first relayout picks up the platform
+    const mac = await p2.evaluate(() => { window.SmartAutoHide.openSettings();
+      return { keys: [...document.querySelectorAll('.sah-dialog .sah-key')].map(k => k.textContent), platform: window.SmartAutoHide.status().platform }; });
+    await p2.close();
+    assert(mac.platform === 'mac' && mac.keys.includes('\u2318 Command') && mac.keys.includes('\u2325 Option'), JSON.stringify(mac));
+  });
+  await test('macOS (not fullscreen): pushing into the menu bar still opens the top bar', async () => {
+    await page.evaluate(() => { const b = document.getElementById('browser'); b.classList.replace('win', 'mac'); });
+    await page.evaluate(() => window.SmartAutoHide.rescan());
+    await page.mouse.move(800, 300); await sleep(300);
+    await page.mouse.move(800, 1);
+    await exitAt('.sah-strip[data-edge="top"]', 800, -2);           // into the menu bar (outside the window)
+    await sleep(400);
+    const r = { open: await attr('data-sah-top'), why: (await status()).edges.top.staysOpenBecause };
+    assert(r.open === 'open' && r.why === 'hold:frame-edge', JSON.stringify(r));
+    await page.mouse.move(800, 30); await sleep(600);
+    assert((await attr('data-sah-top')) === 'open', 'closed when coming back down onto the bar');
+    await page.mouse.move(800, 600); await sleep(700);
+    await page.evaluate(() => { const b = document.getElementById('browser'); b.classList.replace('mac', 'win'); });
+  });
+
+  console.log('Multiple windows (0.3.0)');
+  await test('settings are global: a change in one window applies live in another', async () => {
+    const other = await ctx.newPage();
+    await other.goto(URL);
+    await other.waitForFunction(() => window.SmartAutoHide && document.documentElement.hasAttribute('data-sah-active'));
+    await page.evaluate(() => window.SmartAutoHide.set({ debug: true, zones: { top: { triggerSize: 40 } } }));
+    await sleep(400);
+    const o = await other.evaluate(() => ({
+      trigger: document.documentElement.style.getPropertyValue('--sah-trigger-top'),
+      debug: document.documentElement.hasAttribute('data-sah-debug'),
+    }));
+    assert(o.trigger === '40px' && o.debug, 'other window: ' + JSON.stringify(o));
+    await page.evaluate(() => window.SmartAutoHide.set({ enabled: false }));
+    await sleep(400);
+    const off = await other.evaluate(() => ({
+      active: document.documentElement.hasAttribute('data-sah-active'),
+      x: Math.round(document.querySelector('#webview-container').getBoundingClientRect().x),
+    }));
+    assert(!off.active && off.x === 250, 'other window did not return to the normal UI: ' + JSON.stringify(off));
+    await page.evaluate(() => window.SmartAutoHide.set({ enabled: true, debug: false, zones: { top: { triggerSize: 3 } } }));
+    await sleep(400);
+    assert(await other.evaluate(() => document.documentElement.hasAttribute('data-sah-active')), 'other window did not re-enable');
+    await other.close();
+  });
+  await test('a separate settings window is left alone (no auto-hide, no strips) but shows the settings', async () => {
+    const sw = await ctx.newPage();
+    await sw.goto(`${BASE}/test/mock-settings-window.html`);
+    await sw.waitForFunction(() => window.SmartAutoHide);
+    await sleep(600);
+    const r = await sw.evaluate(() => ({
+      status: window.SmartAutoHide.status(),
+      strips: document.querySelectorAll('.sah-strip').length,
+      tagged: document.querySelectorAll('[data-sah-zone]').length,
+      headerY: document.getElementById('header').getBoundingClientRect().y,
+      inline: !!document.querySelector('.sah-settings.sah-mode-inline'),
+      note: !document.querySelector('.sah-settings .sah-note').hidden,
+    }));
+    assert(!r.status.active && !r.status.browserWindow, 'treated as browser window');
+    assert(r.strips === 0 && r.tagged === 0 && r.headerY === 0, 'modified the settings window: ' + JSON.stringify(r));
+    assert(r.inline && r.note, 'settings / note missing');
+    await sw.close();
+  });
+
+  console.log('Settings');
+  await test('settings are embedded below Vivaldi’s "UI Auto-hide" section', async () => {
+    await page.evaluate(() => window.openMockSettings());
+    await sleep(500);
+    const ok = await page.evaluate(() => {
+      const ours = document.querySelector('.sah-settings.sah-mode-inline');
+      return !!ours && ours.previousElementSibling.querySelector('h2').textContent === 'UI Auto-hide';
+    });
+    assert(ok, 'inline settings not found after anchor');
+  });
+  await test('number field accepts "17s" beyond the slider range', async () => {
+    await page.evaluate(() => { for (const d of document.querySelectorAll('.sah-mode-inline .sah-zone')) d.open = true; });
+    const field = page.locator('.sah-mode-inline .sah-zone[data-edge="left"] .sah-range-row').nth(0).locator('.sah-num');
+    await field.fill('17s');
+    await field.press('Tab');
+    const s = await settings();
+    assert(s.zones.left.openDelay === 17000, 'openDelay ' + s.zones.left.openDelay);
+    const beyond = await page.evaluate(() => document.querySelector('.sah-mode-inline .sah-zone[data-edge="left"] .sah-range-row').classList.contains('sah-beyond'));
+    assert(beyond, 'beyond-range hint not shown');
+    const shown = await field.inputValue();
+    assert(shown === '17000', 'field shows ' + shown);
+  });
+  await test('invalid input is flagged and reverted, settings untouched', async () => {
+    const field = page.locator('.sah-mode-inline .sah-zone[data-edge="left"] .sah-range-row').nth(1).locator('.sah-num');
+    await field.fill('abc');
+    const invalid = await field.evaluate(el => el.classList.contains('sah-invalid'));
+    assert(invalid, 'not flagged');
+    await field.press('Tab');
+    assert((await field.inputValue()) === '350', 'not reverted: ' + (await field.inputValue()));
+    assert((await settings()).zones.left.closeDelay === 350, 'setting changed');
+  });
+  await test('settings persist across reloads', async () => {
+    await sleep(300);
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('smartAutoHide.settings.v1')));
+    assert(stored.zones.left.openDelay === 17000, 'not stored');
+  });
+  await test('disabling an edge puts its bar back into the layout', async () => {
+    await page.locator('.sah-mode-inline .sah-zone[data-edge="left"] .sah-check input').uncheck();
+    await sleep(100);
+    const tb = await rect('.tabbar-wrapper');
+    const wc = await rect('#webview-container');
+    assert(Math.round(tb.x) === 0 && Math.round(wc.x) === 250, `tab bar ${tb.x}, page ${wc.x}`);
+    const strips = await page.evaluate(() => document.querySelectorAll('.sah-strip').length);
+    assert(strips === 2, 'strips ' + strips);
+  });
+  await test('Vivaldi’s own auto-hide switched on → mod pauses and warns', async () => {
+    await page.evaluate(() => { const b = document.getElementById('browser'); b.classList.remove('auto-hide-off'); b.classList.add('auto-hide-on'); });
+    await sleep(100);
+    const s = await status();
+    assert(!s.active && s.vivaldiAutoHideOn, 'not paused');
+    assert((await attr('data-sah-active')) === null, 'overlay still active');
+    const warnVisible = await page.evaluate(() => !document.querySelector('.sah-mode-inline .sah-warning').hidden);
+    assert(warnVisible, 'warning hidden');
+    await page.evaluate(() => { const b = document.getElementById('browser'); b.classList.remove('auto-hide-on'); b.classList.add('auto-hide-off'); });
+    await sleep(100);
+    assert((await status()).active, 'did not resume');
+  });
+  await test('right-click on a screen edge opens the settings dialog', async () => {
+    await page.mouse.click(800, 1, { button: 'right' });
+    await sleep(50);
+    assert(await page.evaluate(() => !!document.querySelector('.sah-backdrop .sah-settings')), 'no dialog');
+    await page.keyboard.press('Escape');
+    await sleep(50);
+    assert(await page.evaluate(() => !document.querySelector('.sah-backdrop')), 'dialog did not close');
+  });
+  await test('reset restores defaults (two-step button)', async () => {
+    const btn = page.locator('.sah-mode-inline .sah-actions .sah-btn').last();
+    await btn.click(); await btn.click();
+    await sleep(100);
+    const s = await settings();
+    assert(s.zones.left.enabled && s.zones.left.openDelay === 400, JSON.stringify(s.zones.left));
+  });
+  await test('no console errors', async () => {
+    assert(errors.length === 0, errors.join(' | '));
+  });
+
+  await browser.close();
+  server.close();
+  const failed = results.filter(r => !r[0]).length;
+  console.log(`\n${results.length - failed}/${results.length} passed`);
+  process.exit(failed ? 1 : 0);
+})().catch(err => { console.error(err); process.exit(1); });
