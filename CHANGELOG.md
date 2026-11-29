@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.7 – unreleased
+
+- macOS: the window buttons appeared the moment the top bar *started* sliding in, so they
+  floated over the page for the length of the animation. Native buttons can't slide, so they
+  now appear the moment the bar has arrived (after the animation time). They still disappear
+  immediately when the bar starts sliding out.
+
 ## 0.8.6 – unreleased
 
 - Renamed to **Better Auto-Hide for Vivaldi** (repository `vivaldi-better-autohide`).

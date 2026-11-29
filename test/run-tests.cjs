@@ -366,7 +366,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.6' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.7' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 
@@ -1027,7 +1027,7 @@ async function freshPage() {
       sel.dispatchEvent(new Event('change'));
       document.querySelector('.sah-dialog .sah-close').click();
     });
-    await sleep(100);
+    await sleep(300);                                               // buttons follow once the bar has slid in
     assert((await attr('data-sah-top')) === 'open', 'no preview of the top bar');
     assert((await lastButtons()) === '1:mediumPadding', 'chosen position not applied: ' + await lastButtons());
     await page.evaluate(() => vivaldi.windowPrivate.setControlButtonsPosition(1, 'lightPadding'));
@@ -1061,6 +1061,34 @@ async function freshPage() {
     await page.evaluate(() => { document.getElementById('browser').classList.replace('mac', 'win'); window.SmartAutoHide.rescan(); });
     await sleep(100);
     assert((await lastButtons()) === '1:heavyPadding', 'back on Windows: not restored');
+  });
+
+  await test('macOS: window buttons appear when the top bar has slid in, and vanish as it starts sliding out', async () => {
+    await page.evaluate(() => { document.getElementById('browser').classList.replace('win', 'mac'); window.BetterAutoHide.set({ look: { animationMs: 500 } }); });
+    await page.evaluate(() => window.BetterAutoHide.rescan());
+    await sleep(200);
+    assert((await lastButtons()) === '1:hidden', 'precondition: hidden');
+    await page.mouse.move(800, 1);
+    await page.waitForFunction(() => document.documentElement.getAttribute('data-sah-top') === 'open', null, { timeout: 2000 });
+    await sleep(200);                                               // bar still sliding (500 ms)
+    assert((await lastButtons()) === '1:hidden', 'buttons appeared before the bar arrived');
+    await sleep(450);
+    assert((await lastButtons()) === '1:autohideHeavyPadding', 'buttons did not appear after the slide-in: ' + await lastButtons());
+    await page.mouse.move(800, 600);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-top'), null, { timeout: 3000 });
+    assert((await lastButtons()) === '1:hidden', 'not hidden at once when closing');
+    await page.mouse.move(800, 1);                                  // open and leave again before the slide-in ends
+    await page.waitForFunction(() => document.documentElement.getAttribute('data-sah-top') === 'open', null, { timeout: 2000 });
+    await page.evaluate(() => window.BetterAutoHide.set({ zones: { top: { closeDelay: 0 } } }));
+    await page.mouse.move(800, 600);
+    await sleep(700);
+    assert((await lastButtons()) === '1:hidden', 'buttons popped up after the bar had already closed');
+    await page.evaluate(() => {
+      window.BetterAutoHide.set({ look: { animationMs: 160 }, zones: { top: { closeDelay: 350 } } });
+      document.getElementById('browser').classList.replace('mac', 'win');
+      window.BetterAutoHide.rescan();
+    });
+    await sleep(300);
   });
 
   console.log('Sync & backup (0.8.4)');

@@ -1,6 +1,6 @@
 {
   "name": "vivaldi-better-autohide",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "private": true,
   "description": "Configurable auto-hide for Vivaldi's toolbars: per-edge delays, trigger zones, anti-stuck.",
   "license": "MIT",

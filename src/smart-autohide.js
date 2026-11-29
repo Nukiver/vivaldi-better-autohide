@@ -1,5 +1,5 @@
 /*!
- * Better Auto-Hide for Vivaldi  –  v0.8.6
+ * Better Auto-Hide for Vivaldi  –  v0.8.7
  * https://github.com/YOUR-GITHUB-USER/vivaldi-better-autohide
  * MIT License
  *
@@ -49,7 +49,7 @@
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.6';
+  const VERSION = '0.8.7';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
   const SYNC_KEY = 'smartAutoHide.sync.v1';            // copy in chrome.storage.sync (Vivaldi Sync)
   const SAVED_AT_KEY = 'smartAutoHide.savedAt.v1';     // when settings were last changed on THIS device
@@ -1653,12 +1653,22 @@
     return true;
   }
 
+  let macButtonsTimer = 0;
+
   function syncMacButtons() {
+    clearTimeout(macButtonsTimer);
+    macButtonsTimer = 0;
     const hide = PLATFORM === 'mac' && settings.hideMacButtons && state.active && canUse(zones.top)
       && (zones.top.state === 'idle' || zones.top.state === 'armed');
     const position = hide ? 'hidden' : visibleMacPosition();
     // Never touched yet and nothing to change (e.g. Windows) → leave Vivaldi alone.
     if (macButtons.applied === null ? position === (macButtons.wanted || 'native') : position === macButtons.applied) return;
+    // Native buttons can't slide. While the top bar is still sliding in, they would float over
+    // the page → show them the moment the bar has arrived. (Hiding stays immediate.)
+    if (!hide && macButtons.hidden && zones.top.state !== 'idle') {
+      const left = lookOf('top').animationMs - (Date.now() - zones.top.openedAt);
+      if (left > 0) { macButtonsTimer = setTimeout(syncMacButtons, left); return; }
+    }
     if (!wrapMacButtons() || windowId() === null) return;
     macButtons.hidden = hide;
     macButtons.applied = position;
