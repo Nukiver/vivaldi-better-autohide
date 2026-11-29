@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.2 – unreleased
+
+- Changed: in a normal (non-maximized) window, leaving the window over an edge no longer
+  opens that edge. It's now an option, off by default ("Also open a toolbar when the mouse
+  leaves the window over its edge" – useful for the macOS menu bar). Entering the window
+  right next to an edge still counts as touching it.
+- Fix: the 0.8.1 package was missing the address-bar suggestions fix and the trigger for
+  the Downloads-panel notification. Both are included now.
+- Fix: a dialog on top of Vivaldi (e.g. "Leave site?" when closing a tab with unsaved
+  changes) took the focus, and the tab bar closed. Bars the mouse is on now stay open.
+- README: a note on how this project was made.
+
 ## 0.8.1 – unreleased
 
 - Fix: address-bar suggestions appeared UNDER the bookmarks bar. Within an edge, the bar

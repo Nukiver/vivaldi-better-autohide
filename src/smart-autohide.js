@@ -1,5 +1,5 @@
 /*!
- * Smart Auto-Hide for Vivaldi  –  v0.8.1
+ * Smart Auto-Hide for Vivaldi  –  v0.8.2
  * https://github.com/YOUR-GITHUB-USER/vivaldi-smart-autohide
  * MIT License
  *
@@ -49,7 +49,7 @@
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.1';
+  const VERSION = '0.8.2';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
   const EDGES = ['top', 'left', 'right', 'bottom'];
   // 'meta' = Command on macOS, Super on Linux (not offered on Windows: the Windows key opens the Start menu).
@@ -97,9 +97,9 @@
     WINDOW_EDGE_MARGIN_PX: 8,      // "left the document" this close to an edge = left the window
     NC_HOLD_FALLBACK_MS: 10000,    // max. hold on a window-drag area if the anti-stuck timeout is off
     FRAME_GRACE_MS: 500,           // normal window: pointer on the resize border – wait before closing
-    FRAME_EDGE_HOLD_MS: 1500,
-    ENTRY_SLACK_PX: 8,
-    PANEL_NOTIFY_MS: 4000,         // a panel Vivaldi opened by itself stays visible this long             // entering the window this close to a trigger zone counts as touching the edge      // normal window: bar opened from the resize border stays this long without events
+    FRAME_EDGE_HOLD_MS: 1500,      // normal window: bar opened from the resize border stays this long without events
+    ENTRY_SLACK_PX: 8,             // entering the window this close to a trigger zone counts as touching the edge
+    PANEL_NOTIFY_MS: 4000,         // a panel Vivaldi opened by itself stays visible this long
     TRACE_SIZE: 200,               // entries kept for SmartAutoHide.report()
   };
 
@@ -152,6 +152,7 @@
     keepOpenWhileTyping: true,
     revealOnFocus: true,
     clickEdgeOpensNow: true,
+    openOnEdgeExit: false,   // leaving the window over an edge (resize border, macOS menu bar) opens that edge
     instantModifier: 'none',
     requireModifier: false,  // forum request: toolbars open ONLY while the instant-open key is held
     staleHoverMs: 6000,      // anti-stuck: close if the mouse "rests" on a bar this long (0 = off)
@@ -186,6 +187,7 @@
       keepOpenWhileTyping: 'Stay open while typing in a toolbar (address bar, search field)',
       revealOnFocus: 'Show a toolbar when it receives keyboard focus (e.g. Ctrl+L)',
       clickEdgeOpensNow: 'Clicking the edge shows the toolbar immediately',
+      openOnEdgeExit: 'Also open a toolbar when the mouse leaves the window over its edge (resize border of a normal window, macOS menu bar)',
       instantModifier: 'Instant-open key',
       instantModifierHint: 'Hold this key while the mouse touches an edge and the toolbar opens immediately, without waiting for \u201cShow after\u201d. Only modifier keys are possible: while a web page has focus, the browser UI only learns whether these keys are held.',
       mod_none: 'None', mod_ctrl: 'Ctrl', mod_alt: 'Alt', mod_shift: 'Shift', mod_meta_mac: '\u2318 Command', mod_meta_linux: 'Super',
@@ -246,6 +248,7 @@
       keepOpenWhileTyping: 'Offen lassen, solange ich in einer Leiste tippe (Adressleiste, Suchfeld)',
       revealOnFocus: 'Leiste einblenden, wenn sie den Tastaturfokus bekommt (z. B. Strg+L)',
       clickEdgeOpensNow: 'Klick auf den Rand blendet sofort ein',
+      openOnEdgeExit: 'Leiste auch \u00f6ffnen, wenn die Maus das Fenster \u00fcber ihre Kante verl\u00e4sst (Rahmen eines normalen Fensters, macOS-Men\u00fcleiste)',
       instantModifier: 'Sofort-\u00d6ffnen-Taste',
       instantModifierHint: 'Halte diese Taste, w\u00e4hrend die Maus eine Kante ber\u00fchrt, und die Leiste \u00f6ffnet sofort \u2013 ohne \u201eEinblenden nach\u201c abzuwarten. Nur Zusatztasten sind m\u00f6glich: Solange eine Webseite den Fokus hat, erf\u00e4hrt die Browser-Oberfl\u00e4che nur, ob diese Tasten gedr\u00fcckt sind.',
       mod_none: 'Keine', mod_ctrl: 'Strg', mod_alt: 'Alt', mod_shift: 'Umschalt', mod_meta_mac: '\u2318 Command', mod_meta_linux: 'Super',
@@ -923,7 +926,7 @@
       if (k in g) decl.push(`${k}:${g[k] === 'auto' ? 'auto' : px(g[k])} !important`);
     }
     decl.push(`--sah-slide:${px(slide)}`, `--sah-anim:${look.animationMs}ms`);
-    decl.push(...it.cornerDecl);
+    decl.push(...it.cornerDecl, `z-index:${it.z} !important`);
     const rules = [`html[data-sah-active] [data-sah-id="${it.sid}"]{${decl.join(';')}}`];
     const ic = innerCorners(it);
     if (ic) rules.push(`html[data-sah-active] [data-sah-inner="${it.sid}"]{border-radius:${ic.map(px).join(' ')} !important}`);
@@ -1209,6 +1212,7 @@
       const prev = roSizes.get(en.target);
       roSizes.set(en.target, { width, height });
       if (prev && (Math.abs(prev.width - width) > 1 || Math.abs(prev.height - height) > 1)) changed = true;
+      if (prev) maybeAnnouncePanel(en.target, width - prev.width);
     }
     if (changed) queueScan('bar size changed');
   });
@@ -1587,7 +1591,7 @@
     // there too) → start its open delay. Open bars (the user was already on them) get a short
     // grace period instead: coming back keeps them, else they close.
     const edgeZone = zones[edge];
-    const reaching = canUse(edgeZone) && (edgeZone.state === 'idle' || edgeZone.state === 'armed');
+    const reaching = settings.openOnEdgeExit && canUse(edgeZone) && (edgeZone.state === 'idle' || edgeZone.state === 'armed');
     for (const z of ZONES) {
       if (reaching && z === edgeZone) continue;
       if (z.state === 'armed') disarm(z);
@@ -1736,8 +1740,14 @@
     window.addEventListener('blur', () => {
       setTimeout(() => {
         if (document.hasFocus()) return;
-        if (settings.closeOnWindowLeave) closeAll(true, 'window lost focus');
-        else for (const z of ZONES) disarm(z);
+        for (const z of ZONES) {
+          if (z.state === 'armed') { disarm(z); continue; }
+          if (z.state === 'idle' || !settings.closeOnWindowLeave) continue;
+          // A dialog on top of Vivaldi (e.g. "Leave site?" after closing a tab) takes the focus
+          // while the mouse is still on the tab bar – keep the bar the mouse is actually on.
+          if (z.pointerInside && isHovered(z)) { log(z.edge, 'window lost focus, but the mouse is on this bar \u2013 stays'); continue; }
+          closeZone(z, true, 'window lost focus');
+        }
       }, 0);
     });
 
@@ -2052,7 +2062,7 @@
       h('div', { class: 'sah-zones' }, EDGES.map(edge => zoneCard(edge, bind))),
       h('div', { class: 'sah-group' },
         h('h3', { text: t('behaviour') }),
-        ['closeOnWindowLeave', 'closeOnPageFocus', 'keepOpenWhileTyping', 'revealOnFocus', 'clickEdgeOpensNow']
+        ['closeOnWindowLeave', 'closeOnPageFocus', 'keepOpenWhileTyping', 'revealOnFocus', 'clickEdgeOpensNow', 'openOnEdgeExit']
           .map(key => checkboxRow(t(key), () => settings[key], setKey(key), bind)),
         keyRow(t('instantModifier'), t('instantModifierHint'), () => settings.instantModifier, setKey('instantModifier'), bind),
         requireRow,

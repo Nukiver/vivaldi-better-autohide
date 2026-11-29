@@ -366,7 +366,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.1' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.2' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 
@@ -418,9 +418,16 @@ async function freshPage() {
     await page.evaluate(() => document.getElementById('browser').classList.add('maximized'));
     await sleep(200);
   });
-  await test('normal window: slowly reaching the edge through the resize border opens the bar', async () => {
+  await test('normal window (default): leaving the window over an edge does NOT open that edge', async () => {
     await page.evaluate(() => document.getElementById('browser').classList.remove('maximized'));
     await sleep(200);
+    await page.mouse.move(300, 450); await sleep(100);
+    await exitAt('#page', 3, 450);                                  // out through the left border
+    await sleep(700);
+    assert((await attr('data-sah-left')) === null, 'opened on leaving the window');
+  });
+  await test('normal window (option on): slowly reaching the edge through the resize border opens the bar', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ openOnEdgeExit: true }));
     await page.mouse.move(300, 450); await sleep(100);
     await exitAt('#page', 3, 450);                                  // into Windows' resize border at the left
     await sleep(150);
@@ -438,6 +445,7 @@ async function freshPage() {
     await page.mouse.move(310, 450);                                // back onto the page
     await sleep(600);
     assert((await attr('data-sah-left')) === null, 'opened although the mouse came back to the page');
+    await page.evaluate(() => window.SmartAutoHide.set({ openOnEdgeExit: false }));
     await page.evaluate(() => document.getElementById('browser').classList.add('maximized'));
     await sleep(200);
   });
@@ -660,6 +668,32 @@ async function freshPage() {
     assert(r === 'suggestions', 'covered by: ' + r);
     await page.mouse.move(800, 600); await sleep(700);
   });
+  await test('a dialog taking the focus (e.g. "Leave site?") keeps the bar the mouse is on', async () => {
+    await page.mouse.move(1, 450); await sleep(550);
+    await page.mouse.move(120, 300); await sleep(200);              // on the tab bar
+    const r = await page.evaluate(async () => {
+      const real = document.hasFocus;
+      document.hasFocus = () => false;                              // the dialog now has the focus
+      window.dispatchEvent(new Event('blur'));
+      await new Promise(res => setTimeout(res, 100));
+      document.hasFocus = real;
+      return document.documentElement.getAttribute('data-sah-left');
+    });
+    assert(r === 'open', 'tab bar closed when the dialog appeared');
+  });
+  await test('...while switching to another app with the mouse elsewhere still closes it', async () => {
+    await page.mouse.move(700, 450); await sleep(50);               // mouse left the bar (close delay running)
+    const r = await page.evaluate(async () => {
+      const real = document.hasFocus;
+      document.hasFocus = () => false;
+      window.dispatchEvent(new Event('blur'));
+      await new Promise(res => setTimeout(res, 50));
+      document.hasFocus = real;
+      return document.documentElement.getAttribute('data-sah-left');
+    });
+    assert(r === null, 'still open after the window lost focus');
+    await sleep(500);
+  });
   await test('...but a real click into the page still closes it', async () => {
     await page.mouse.move(1, 450); await sleep(550);
     await page.mouse.move(700, 450); await sleep(50);
@@ -745,7 +779,8 @@ async function freshPage() {
     await p2.close();
     assert(mac.platform === 'mac' && mac.keys.includes('\u2318 Command') && mac.keys.includes('\u2325 Option'), JSON.stringify(mac));
   });
-  await test('macOS (not fullscreen): pushing into the menu bar still opens the top bar', async () => {
+  await test('macOS (not fullscreen, option on): pushing into the menu bar opens the top bar', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ openOnEdgeExit: true }));
     await page.evaluate(() => { const b = document.getElementById('browser'); b.classList.replace('win', 'mac'); });
     await page.evaluate(() => window.SmartAutoHide.rescan());
     await page.mouse.move(800, 300); await sleep(300);
@@ -758,6 +793,7 @@ async function freshPage() {
     assert((await attr('data-sah-top')) === 'open', 'closed when coming back down onto the bar');
     await page.mouse.move(800, 600); await sleep(700);
     await page.evaluate(() => { const b = document.getElementById('browser'); b.classList.replace('mac', 'win'); });
+    await page.evaluate(() => window.SmartAutoHide.set({ openOnEdgeExit: false }));
   });
 
   console.log('Multiple windows (0.3.0)');

@@ -4,6 +4,15 @@
 and close delays, adjustable trigger zones, and bars that don't get stuck or
 pop open when you move the mouse to another monitor.
 
+> **A note on how this was made, in full honesty:** I did not write a single
+> line of this code. The whole project (the mod, the installers, the tests and
+> this README) was written by Claude, Anthropic's AI, in one long conversation
+> with me. I'm just a guy who was annoyed by Vivaldi's built-in auto-hide. My
+> part was describing what I wanted, testing every version in my own browser
+> and reporting the bugs I found. Keep that in mind, and feel free to read the
+> code before you trust it with your browser: everything the mod does is in two
+> files under [`src/`](src/).
+
 > 🇩🇪 Deutsche Kurzanleitung [weiter unten](#deutsch--kurzanleitung).
 
 <!-- TODO: add a screenshot / GIF of the settings and the bars sliding in -->
