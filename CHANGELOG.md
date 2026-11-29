@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.3 – unreleased
+
+- New, per edge: **Click-through (scrollbar-friendly)**, for a page scrollbar under the
+  trigger zone. Resting the mouse still opens the toolbar. A click, drag, right-click or
+  wheel step in the zone never opens it. Instead the zone steps aside for 4 s, so the page
+  underneath gets the following input. It comes back right away once the mouse is clearly
+  elsewhere. The first click or wheel step only unlocks. For that edge it overrides "Clicking
+  the edge shows the toolbar immediately", and the settings say so. Off by default. In debug
+  mode the stepped-aside zone shows in blue.
+
 ## 0.8.2 – unreleased
 
 - Changed: in a normal (non-maximized) window, leaving the window over an edge no longer

@@ -366,7 +366,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.2' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.3' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 
@@ -726,6 +726,102 @@ async function freshPage() {
     await page.evaluate(() => window.SmartAutoHide.set({ zones: { right: { enabled: true } } }));
   });
 
+  console.log('Click-through edges (0.8.3)');
+  const passing = () => page.evaluate(() => document.querySelector('.sah-strip[data-edge="right"]').classList.contains('sah-passthrough'));
+  const hitAt = (x, y) => page.evaluate(([x, y]) => { const el = document.elementFromPoint(x, y); return el.id || el.className; }, [x, y]);
+  await test('click-through edge: a click does not open the bar, the zone steps aside for the page', async () => {
+    await page.evaluate(() => {
+      window.SmartAutoHide.set({ zones: { right: { clickThrough: true } } });
+      window.__pageDowns = 0;
+      document.getElementById('page').addEventListener('pointerdown', () => window.__pageDowns++);
+    });
+    assert((await hitAt(1597, 450)).includes('sah-strip'), 'precondition: strip on top');
+    await page.mouse.move(1597, 450);
+    await page.mouse.down(); await page.mouse.up();                 // "Clicking the edge …" is on, but overridden here
+    await sleep(600);
+    assert((await attr('data-sah-right')) === null, 'opened on click');
+    assert(await passing(), 'strip did not step aside');
+    assert((await hitAt(1597, 450)) === 'page', 'page not reachable: ' + await hitAt(1597, 450));
+    await page.mouse.down(); await page.mouse.up();                 // the next click lands in the page (its scrollbar)
+    assert((await page.evaluate(() => window.__pageDowns)) === 1, 'second click did not reach the page');
+  });
+  await test('...the zone is back at once when the mouse is clearly elsewhere', async () => {
+    await page.mouse.move(800, 450, { steps: 3 });
+    await sleep(50);
+    assert(!(await passing()), 'still stepped aside');
+  });
+  await test('...resting the mouse still opens the bar', async () => {
+    await page.mouse.move(1597, 450);
+    await sleep(600);
+    assert((await attr('data-sah-right')) === 'open', 'did not open on rest');
+    await page.mouse.move(800, 450);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-right'), null, { timeout: 3000 });
+    await sleep(500);
+  });
+  await test('...a wheel step unlocks it too; after the timeout it returns without opening under a resting mouse', async () => {
+    await page.mouse.move(1597, 450);
+    await page.mouse.wheel(0, 120);
+    await sleep(100);
+    assert(await passing(), 'wheel did not unlock');
+    await sleep(4300);
+    assert(!(await passing()), 'did not come back after the timeout');
+    await page.evaluate(() => {                                      // what Chromium sends when the strip reappears under a resting mouse
+      const st = document.querySelector('.sah-strip[data-edge="right"]');
+      st.dispatchEvent(new PointerEvent('pointerenter', { clientX: 1597, clientY: 450 }));
+      st.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 1597, clientY: 450 }));
+    });
+    await sleep(700);
+    assert((await attr('data-sah-right')) === null, 'opened under a resting mouse');
+    await page.mouse.move(1598, 451);                               // a real move: hovering works again
+    await sleep(600);
+    assert((await attr('data-sah-right')) === 'open', 'hover broken after the timeout');
+    await page.mouse.move(800, 450);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-right'), null, { timeout: 3000 });
+    await sleep(500);
+  });
+  await test('...dragging into the zone with a button held (scrollbar thumb, text selection) does not open', async () => {
+    await page.mouse.move(1500, 450);
+    await page.mouse.down();
+    await page.mouse.move(1597, 300, { steps: 4 });
+    await sleep(700);
+    const opened = await attr('data-sah-right');
+    await page.mouse.up();
+    await page.mouse.move(800, 450, { steps: 3 });
+    assert(opened === null, 'opened while dragging');
+    await sleep(300);
+  });
+  await test('...right-click belongs to the page there (no settings dialog)', async () => {
+    await page.mouse.click(1597, 450, { button: 'right' });
+    await sleep(100);
+    assert(!(await page.evaluate(() => !!document.querySelector('.sah-dialog'))), 'settings dialog opened');
+    assert(await passing(), 'did not step aside');
+    await page.mouse.move(800, 450, { steps: 3 });
+  });
+  await test('...the per-edge option is in the settings and says it overrides the click option', async () => {
+    const r = await page.evaluate(() => {
+      window.SmartAutoHide.openSettings();
+      const card = document.querySelector('.sah-dialog .sah-zone[data-edge="right"]');
+      const out = { label: card.textContent.includes('Click-through'), override: card.textContent.includes('Overrides “Clicking the edge'),
+        checked: [...card.querySelectorAll('.sah-check')].some(r => r.textContent.includes('Click-through') && r.querySelector('input').checked),
+        leftOff: ![...document.querySelectorAll('.sah-dialog .sah-zone[data-edge="left"] .sah-check')].some(r => r.textContent.includes('Click-through') && r.querySelector('input').checked),
+        summary: card.querySelector('summary').textContent.includes('click-through') };
+      document.querySelector('.sah-dialog .sah-close').click();
+      return out;
+    });
+    assert(r.label && r.override && r.checked && r.leftOff && r.summary, JSON.stringify(r));
+  });
+  await test('...switched off: clicking the edge opens immediately again', async () => {
+    await page.evaluate(() => window.SmartAutoHide.set({ zones: { right: { clickThrough: false } } }));
+    await sleep(100);
+    await page.mouse.move(1597, 450);
+    await page.mouse.down(); await page.mouse.up();
+    await sleep(30);
+    assert((await attr('data-sah-right')) === 'open', 'did not open on click');
+    await page.mouse.move(800, 450);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-right'), null, { timeout: 3000 });
+    await sleep(500);
+  });
+
   console.log('All platforms & forum requests (0.8.0)');
   await test('normal window: entering from outside right next to an edge counts as touching it', async () => {
     await page.evaluate(() => document.getElementById('browser').classList.remove('maximized'));
@@ -876,7 +972,7 @@ async function freshPage() {
     assert(stored.zones.left.openDelay === 17000, 'not stored');
   });
   await test('disabling an edge puts its bar back into the layout', async () => {
-    await page.locator('.sah-mode-inline .sah-zone[data-edge="left"] .sah-check input').uncheck();
+    await page.locator('.sah-mode-inline .sah-zone[data-edge="left"] .sah-check input').first().uncheck();
     await sleep(100);
     const tb = await rect('.tabbar-wrapper');
     const wc = await rect('#webview-container');

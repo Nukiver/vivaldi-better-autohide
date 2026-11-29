@@ -114,10 +114,14 @@ html[data-sah-right="open"]  .sah-strip[data-edge="right"]:not(.sah-opening)  { 
 
 html:not([data-sah-active]) .sah-strip { display: none; }
 
+/* Click-through edge after a click / wheel step: the page underneath gets the mouse for a moment. */
+.sah-strip.sah-passthrough { pointer-events: none; }
+
 /* Debug mode: show what is going on. */
 html[data-sah-debug] .sah-strip           { background: rgba(214, 51, 108, 0.45); }
 html[data-sah-debug] .sah-strip.sah-armed { background: rgba(250, 176, 5, 0.85); }
 html[data-sah-debug] .sah-strip.sah-open  { background: rgba(64, 192, 87, 0.7); }
+html[data-sah-debug] .sah-strip.sah-passthrough { background: rgba(51, 154, 240, 0.6); }
 html[data-sah-debug][data-sah-active] [data-sah-zone] { outline: 1px dashed rgba(214, 51, 108, 0.9); outline-offset: -1px; }
 
 /* ── Settings UI (inline in Vivaldi's settings and as dialog) ─────────── */
@@ -186,6 +190,7 @@ html[data-sah-debug][data-sah-active] [data-sah-zone] { outline: 1px dashed rgba
 .sah-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; flex-wrap: wrap; }
 .sah-check { flex-wrap: nowrap; align-items: flex-start; }
 .sah-check input { margin: 3px 0 0; accent-color: var(--sah-accent); flex: none; }
+.sah-check-hint { margin: -4px 0 8px 21px; }
 
 .sah-range-row {
   display: grid;

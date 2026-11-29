@@ -42,6 +42,9 @@ machine.
   - **Show after** (open delay): just passing by never opens anything
   - **Hide after** (close delay): `0` hides instantly
   - **Trigger zone** width in px
+  - **Click-through (scrollbar-friendly):** clicks, drags and the mouse wheel in
+    the trigger zone go to the page underneath (e.g. its scrollbar), resting
+    still opens the toolbar
 - **Sliders plus free number fields:** the slider covers the useful range, and
   the field accepts anything (`17s`, `1.5 s`, `2min`).
 - **Anti-stuck:**
@@ -180,14 +183,28 @@ The defaults are tuned for a **maximized window with neighbouring monitors**:
 
 Too sluggish? Try 250 ms on the sides. Still opening by accident? Use 600 ms+.
 Hard to hit? Widen the trigger zone. It covers that many pixels of the page,
-e.g. part of a scrollbar at the right edge.
+e.g. part of a scrollbar at the right edge. If that gets in your way, tick
+**Click-through** for that edge (see FAQ).
 
 ## FAQ
 
 **What does "Clicking the edge shows the toolbar immediately" do?**
 When the mouse is in a trigger zone, a left click opens the toolbar without
 waiting for the "Show after" delay. It's handy if you set long delays. Turn it
-off if you often click page elements right at the screen edge.
+off if you often click page elements right at the screen edge, or use
+Click-through for that edge (next question).
+
+**The right trigger zone sits on the page's scrollbar. Do I have to choose between a tiny zone and no scrollbar?**
+No: open the edge's card (e.g. *Right*) and tick **Click-through
+(scrollbar-friendly)**. Resting the mouse there still shows the toolbar. A click,
+drag, right-click or wheel step in the zone never opens it. Instead the zone
+steps aside for 4 seconds, so the scrollbar underneath gets the following clicks
+and scrolling. The zone comes back right away once the mouse moves elsewhere.
+The honest limit: the **very first** click or wheel step is used up to unlock it.
+A web page element can't let clicks through while still noticing the mouse resting
+on it, and the mod can't pass a click on to the page, because the page runs in a
+separate process. For that edge, this option overrides "Clicking the edge shows the
+toolbar immediately". The settings say so too.
 
 **Does the blur cost performance?**
 A little. The GPU blurs the page area behind a toolbar, but only while that
@@ -258,7 +275,9 @@ tools/diagnose.js        diagnostics snippet for bug reports
   `copy(SmartAutoHide.report())` to an issue. Its `colors` section shows where
   each colour came from.
 - The trigger strip covers the outermost few px of the page (e.g. the outer
-  edge of a scrollbar at the right screen edge).
+  edge of a scrollbar at the right screen edge). With **Click-through** on for
+  that edge, the first click or wheel step there unlocks it and everything after
+  reaches the page.
 - A mod can't see the mouse *inside* the operating system's resize border of a
   normal window (Vivaldi's built-in auto-hide can, it runs in native code). The
   mod compensates: reaching into the border from inside, or entering the window
@@ -277,7 +296,7 @@ tools/diagnose.js        diagnostics snippet for bug reports
 ```bash
 npm install
 npx playwright install chromium     # or: set CHROME_PATH to an installed Chrome
-npm test                            # mod behaviour, ~70 tests in headless Chromium
+npm test                            # mod behaviour, ~80 tests in headless Chromium
 bash test/installer-test.sh         # Linux/macOS installer
 powershell -File test\installer-test.ps1   # Windows installer
 ```
@@ -300,6 +319,10 @@ layout.
 4. Damit Vivaldi-Updates die Mod nicht entfernen, einmalig ausführen:
    `install\install.cmd -RegisterAutoPatch` (Windows) bzw.
    `install.sh --register-autopatch` (Linux mit `sudo`, macOS ohne).
+
+Scrollleiste unter der rechten Auslösezone? In der Karte *Rechts*
+**Durchklickbar (Scrollleisten-freundlich)** ankreuzen: Verweilen blendet weiter
+ein, Klicken/Mausrad geht (nach dem ersten Klick) an die Webseite.
 
 Entfernen: `install\uninstall.cmd` bzw. `install.sh --uninstall`.
 

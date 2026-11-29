@@ -1,5 +1,5 @@
 /*!
- * Smart Auto-Hide for Vivaldi  –  v0.8.2
+ * Smart Auto-Hide for Vivaldi  –  v0.8.3
  * https://github.com/YOUR-GITHUB-USER/vivaldi-smart-autohide
  * MIT License
  *
@@ -49,7 +49,7 @@
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.2';
+  const VERSION = '0.8.3';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
   const EDGES = ['top', 'left', 'right', 'bottom'];
   // 'meta' = Command on macOS, Super on Linux (not offered on Windows: the Windows key opens the Start menu).
@@ -99,6 +99,7 @@
     FRAME_GRACE_MS: 500,           // normal window: pointer on the resize border – wait before closing
     FRAME_EDGE_HOLD_MS: 1500,      // normal window: bar opened from the resize border stays this long without events
     ENTRY_SLACK_PX: 8,             // entering the window this close to a trigger zone counts as touching the edge
+    PASS_THROUGH_MS: 4000,         // click-through edges: how long the trigger zone steps aside after a click/wheel
     PANEL_NOTIFY_MS: 4000,         // a panel Vivaldi opened by itself stays visible this long
     TRACE_SIZE: 200,               // entries kept for SmartAutoHide.report()
   };
@@ -134,10 +135,10 @@
   const DEFAULTS = {
     enabled: true,
     zones: {
-      top:    { enabled: true, openDelay: 150, closeDelay: 350, triggerSize: 3 },
-      left:   { enabled: true, openDelay: 400, closeDelay: 350, triggerSize: 6 },
-      right:  { enabled: true, openDelay: 450, closeDelay: 400, triggerSize: 6 },
-      bottom: { enabled: true, openDelay: 200, closeDelay: 300, triggerSize: 3 },
+      top:    { enabled: true, openDelay: 150, closeDelay: 350, triggerSize: 3, clickThrough: false },
+      left:   { enabled: true, openDelay: 400, closeDelay: 350, triggerSize: 6, clickThrough: false },
+      right:  { enabled: true, openDelay: 450, closeDelay: 400, triggerSize: 6, clickThrough: false },
+      bottom: { enabled: true, openDelay: 200, closeDelay: 300, triggerSize: 3, clickThrough: false },
     },
     /**
      * Look of the floating toolbar tile. One global set by default; with
@@ -179,6 +180,9 @@
       closeDelayHint: '0 = hide immediately when the mouse leaves the toolbar',
       triggerSize: 'Trigger zone',
       triggerSizeHint: 'Width of the invisible strip at the window edge',
+      clickThrough: 'Click-through (scrollbar-friendly)',
+      clickThroughHint: 'For a page scrollbar (or anything else) under this edge\u2019s trigger zone. Resting the mouse still shows the toolbar, but a click, drag, right-click or mouse-wheel step in the zone never does: the zone steps aside for 4 seconds so the page underneath gets the next clicks and scrolling. Only the very first click or wheel step is used up to unlock it. Overrides \u201cClicking the edge shows the toolbar immediately\u201d for this edge.',
+      statusClickThrough: 'click-through',
       beyondSlider: 'Custom value beyond the slider range',
       numberHint: 'Number fields also accept values like “17s” or “1.5 s” – even beyond the slider range.',
       behaviour: 'Behaviour',
@@ -240,6 +244,9 @@
       closeDelayHint: '0 = sofort ausblenden, sobald die Maus die Leiste verlässt',
       triggerSize: 'Auslösezone',
       triggerSizeHint: 'Breite des unsichtbaren Streifens am Fensterrand',
+      clickThrough: 'Durchklickbar (Scrollleisten-freundlich)',
+      clickThroughHint: 'F\u00fcr eine Scrollleiste der Webseite (oder anderes) unter der Ausl\u00f6sezone dieser Kante. Verweilen blendet die Leiste weiterhin ein, aber Klicken, Ziehen, Rechtsklick oder Mausrad in der Zone nie: Die Zone macht 4 Sekunden lang Platz, damit die Webseite darunter die n\u00e4chsten Klicks und das Scrollen bekommt. Nur der allererste Klick bzw. Mausrad-Schritt wird zum Freigeben verbraucht. Hat f\u00fcr diese Kante Vorrang vor \u201eKlick auf den Rand blendet sofort ein\u201c.',
+      statusClickThrough: 'durchklickbar',
       beyondSlider: 'Eigener Wert außerhalb des Reglerbereichs',
       numberHint: 'Zahlenfelder akzeptieren auch Werte wie „17s“ oder „1,5 s“ – auch außerhalb des Reglerbereichs.',
       behaviour: 'Verhalten',
@@ -353,6 +360,7 @@
     lastStayReason: '',
     pointerInside: false, // the mouse is on this edge's bars/strip (per our own events)
     pointerAt: 0,         // last mouse activity there
+    passTimer: 0,         // click-through: the strip has stepped aside until this timer fires
   }]));
   const ZONES = EDGES.map(e => zones[e]);
 
@@ -651,6 +659,7 @@
         openDelay: clampNumber(rz.openDelay, LIMITS.delay, dz.openDelay),
         closeDelay: clampNumber(rz.closeDelay, LIMITS.delay, dz.closeDelay),
         triggerSize: clampNumber(rz.triggerSize, LIMITS.trigger, dz.triggerSize),
+        clickThrough: typeof rz.clickThrough === 'boolean' ? rz.clickThrough : dz.clickThrough,
       };
       const zl = rz.look || {};
       s.zones[e].look = {
@@ -1250,12 +1259,16 @@
 
   function createStrip(zone) {
     const s = h('div', { class: 'sah-strip', 'data-edge': zone.edge, 'aria-hidden': 'true' });
-    s.addEventListener('pointerenter', e => { if (!zone.requireMove) arm(zone, e); });
+    const clickThrough = () => settings.zones[zone.edge].clickThrough;
+    // Click-through edges ignore the mouse while a button is held (dragging a scrollbar thumb, selecting text).
+    const ignore = e => clickThrough() && e.buttons;
+    s.addEventListener('pointerenter', e => { if (!zone.requireMove && !ignore(e)) arm(zone, e); });
     s.addEventListener('pointermove', e => {
       if (zone.requireMove) {
         if (!e.movementX && !e.movementY) return;   // synthetic move after a layout change
         zone.requireMove = false;
       }
+      if (ignore(e)) return;
       if (zone.state === 'idle') arm(zone, e);
       else if (zone.state === 'armed' && modifierHeld(e)) openZone(zone, 'modifier');
     });
@@ -1266,10 +1279,44 @@
       disarm(zone);
     });
     s.addEventListener('pointerdown', e => {
+      if (clickThrough()) { e.preventDefault(); stepAside(zone, `button ${e.button}`); return; }
       if (e.button === 0 && settings.clickEdgeOpensNow) { e.preventDefault(); openZone(zone, 'edge click'); }
     });
-    s.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); openDialog(); });
+    // A page scrollbar under the strip: the wheel is meant for the page.
+    s.addEventListener('wheel', () => { if (clickThrough()) stepAside(zone, 'wheel'); }, { passive: true });
+    s.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (clickThrough()) stepAside(zone, 'right-click');   // the right-click belongs to the page
+      else openDialog();
+    });
     return s;
+  }
+
+  /*
+   * Click-through: an element either catches the mouse or lets it through –
+   * "catch hover, pass clicks" does not exist, and a click can't be forwarded
+   * into the page (it runs in another process). So a click/wheel step on the
+   * strip makes it step aside (pointer-events: none) for a few seconds; the
+   * page underneath (typically its scrollbar) then gets the following input.
+   */
+  function stepAside(zone, why) {
+    if (!zone.strip) return;
+    disarm(zone);
+    zone.strip.classList.add('sah-passthrough');
+    clearTimeout(zone.passTimer);
+    zone.passTimer = setTimeout(() => restoreStrip(zone, true), TIMING.PASS_THROUGH_MS);
+    log(zone.edge, 'trigger zone steps aside (click-through)', why);
+  }
+
+  /** `stillThere`: the mouse may still rest on the spot → it has to really move before the strip reacts. */
+  function restoreStrip(zone, stillThere) {
+    clearTimeout(zone.passTimer);
+    zone.passTimer = 0;
+    if (!zone.strip || !zone.strip.classList.contains('sah-passthrough')) return;
+    zone.strip.classList.remove('sah-passthrough');
+    if (stillThere) zone.requireMove = true;
+    log(zone.edge, 'trigger zone back');
   }
 
   function syncStrips() {
@@ -1279,6 +1326,8 @@
         z.strip = createStrip(z);
         document.body.appendChild(z.strip);
       } else if (!want && z.strip) {
+        clearTimeout(z.passTimer);
+        z.passTimer = 0;
         z.strip.remove();
         z.strip = null;
         if (z.state !== 'idle') closeZone(z, true, 'edge unavailable');
@@ -1334,6 +1383,7 @@
     if (!canUse(zone)) return;
     clearTimer(zone);
     zone.strip?.classList.remove('sah-armed');
+    restoreStrip(zone, false);
     if (zone.state !== 'open') {
       zone.openedAt = Date.now();
       // While the bar is still sliding in it isn't under the mouse yet: keep the trigger strip
@@ -1670,6 +1720,8 @@
         // where we get no events at all) – moving anywhere else cancels the open delay.
         // Armed edges stay armed only while the mouse is close to them (strip + a little slack).
         for (const z of ZONES) if (z.state === 'armed' && zone !== z && edgeDistance(z.edge, e) > armReach(z)) disarm(z);
+        // A stepped-aside (click-through) strip comes back as soon as the mouse is clearly elsewhere.
+        for (const z of ZONES) if (z.passTimer && edgeDistance(z.edge, e) > armReach(z)) restoreStrip(z, false);
       }
       for (const z of ZONES) {
         if (!z.holdUntil) continue;
@@ -1993,6 +2045,8 @@
         rangeRow(t('openDelay'), 'ms', LIMITS.delay, parseDuration, () => z().openDelay, v => setZ('openDelay', v), bind, t('openDelayHint')),
         rangeRow(t('closeDelay'), 'ms', LIMITS.delay, parseDuration, () => z().closeDelay, v => setZ('closeDelay', v), bind, t('closeDelayHint')),
         rangeRow(t('triggerSize'), 'px', LIMITS.trigger, parsePx, () => z().triggerSize, v => setZ('triggerSize', v), bind, t('triggerSizeHint')),
+        checkboxRow(t('clickThrough'), () => z().clickThrough, v => setZ('clickThrough', v), bind),
+        h('small', { class: 'sah-hint sah-block sah-check-hint', text: t('clickThroughHint') }),
         solidNote,
         lookSection));
     card.open = !!(uiState().open || {})[edge];
@@ -2006,7 +2060,8 @@
       solidNote.hidden = !(zones[edge].solid && state.browserWindow);
       status.textContent = noBar ? t('statusNoBar')
         : !z().enabled ? t('statusOff')
-        : `${t('statusShow')} ${z().openDelay} ms · ${t('statusHide')} ${z().closeDelay} ms · ${z().triggerSize} px`;
+        : `${t('statusShow')} ${z().openDelay} ms · ${t('statusHide')} ${z().closeDelay} ms · ${z().triggerSize} px`
+          + (z().clickThrough ? ` · ${t('statusClickThrough')}` : '');
       card.classList.toggle('sah-empty', noBar);
       card.classList.toggle('sah-off', !z().enabled);
     });
