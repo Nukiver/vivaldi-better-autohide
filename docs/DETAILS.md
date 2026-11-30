@@ -44,6 +44,14 @@ the edge with the shorter "Show after", or your own order under *Behaviour →
 Overlapping trigger zones*. The *Hand-over delay* (default 300 ms) keeps the next
 edge from opening instantly when you leave a toolbar at a corner.
 
+**I want to reach something at the edge without a toolbar popping up.**
+Pick an *Ignore key* under *Behaviour*. While you hold it, the trigger zones
+ignore the mouse: nothing opens, not even by clicking the edge. Hold it before you
+reach the edge. With *Choose the ignore key per edge*, each edge card gets its own
+key (e.g. only the right edge, where the scrollbar is). Only modifier keys work:
+while a web page has focus, the browser UI only learns from mouse movements whether
+they are held. If it's the same key as the instant-open key, ignoring wins.
+
 **Do my settings sync between computers?**
 With *Sync these settings between devices with Vivaldi Sync* on (default), they
 ride along with Vivaldi Sync as extension data. The newest change wins. The sync

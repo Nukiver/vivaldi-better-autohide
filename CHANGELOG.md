@@ -2,6 +2,17 @@
 
 Versions before 0.8.7.2 were development builds and were not released separately.
 
+## 0.8.8 – 2026-11-30
+
+- New: **Ignore key**. While you hold it, the trigger zones ignore the mouse (resting and
+  clicking), e.g. to reach a scrollbar, the taskbar or another monitor. Global, or with
+  *Choose the ignore key per edge* one key per edge, set in each edge card. Wins over the
+  instant-open key, and the settings warn if both are the same.
+- Fix (macOS): the window buttons sometimes came back after a click into a web page. The mod
+  now hides them again right after focus changes, and checks every 2 s as a safety net
+  while they should be hidden. Calls with the window id in another form are recognised too.
+  `BetterAutoHide.report()` lists Vivaldi's recent button calls for diagnosis.
+
 ## 0.8.7.2 – 2026-11-29 (first release)
 
 - Follows Vivaldi's *Modding Vivaldi* guide more closely: `window.html` now only gets two

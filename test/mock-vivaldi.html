@@ -43,7 +43,9 @@
     // buttons ("traffic lights") are asked to go.
     window.vivaldiWindowId = 1;
     window.__controlButtons = [];
-    window.vivaldi = { windowPrivate: { setControlButtonsPosition(id, position) { window.__controlButtons.push(id + ':' + position); } } };
+    // __rawSetCBP: the unwrapped function – lets a test show the buttons "behind the mod's back".
+    window.__rawSetCBP = function (id, position) { window.__controlButtons.push(id + ':' + position); };
+    window.vivaldi = { windowPrivate: { setControlButtonsPosition: window.__rawSetCBP } };
   </script>
 </head>
 <body>

@@ -374,7 +374,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.7.2' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.8' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 
@@ -515,9 +515,9 @@ async function freshPage() {
     assert(kept[0] === 70 && kept[1] === 40, 'values lost: ' + kept);
   });
   await test('instant-open key: pick it as a keycap, then holding it opens without delay', async () => {
-    await page.click('.sah-dialog .sah-key[data-key="ctrl"]');
-    const on = await page.evaluate(() => [window.SmartAutoHide.settings.instantModifier,
-      document.querySelector('.sah-dialog .sah-key[data-key="ctrl"]').getAttribute('aria-checked')]);
+    await page.click('.sah-dialog .sah-key-row:has-text("Instant-open key") .sah-key[data-key="ctrl"]');
+    const on = await page.evaluate(() => { const instantRow = () => [...document.querySelectorAll('.sah-dialog .sah-key-row')].find(r => r.textContent.includes('Instant-open key')); return [window.SmartAutoHide.settings.instantModifier,
+      instantRow().querySelector('.sah-key[data-key="ctrl"]').getAttribute('aria-checked')]; });
     assert(on[0] === 'ctrl' && on[1] === 'true', JSON.stringify(on));
     await page.click('.sah-dialog .sah-close');
     await page.mouse.move(900, 450); await sleep(600);
@@ -871,7 +871,8 @@ async function freshPage() {
   });
   await test('Windows: no Command/Super key offered; macOS: Command offered with Mac key names', async () => {
     const win = await page.evaluate(() => { window.SmartAutoHide.openSettings();
-      const r = [...document.querySelectorAll('.sah-dialog .sah-key')].map(k => k.textContent);
+      const row = [...document.querySelectorAll('.sah-dialog .sah-key-row')].find(r => r.textContent.includes('Instant-open key'));
+      const r = [...row.querySelectorAll('.sah-key')].map(k => k.textContent);
       document.querySelector('.sah-dialog .sah-close').click(); return r; });
     assert(win.join() === 'None,Ctrl,Alt,Shift', 'windows keys ' + win);
     const p2 = await ctx.newPage();
@@ -881,7 +882,7 @@ async function freshPage() {
     await p2.waitForFunction(() => window.SmartAutoHide);
     await p2.waitForTimeout(500);                                   // first relayout picks up the platform
     const mac = await p2.evaluate(() => { window.SmartAutoHide.openSettings();
-      return { keys: [...document.querySelectorAll('.sah-dialog .sah-key')].map(k => k.textContent), platform: window.SmartAutoHide.status().platform }; });
+      return { keys: [...document.querySelectorAll('.sah-dialog .sah-key-row .sah-key')].map(k => k.textContent), platform: window.SmartAutoHide.status().platform }; });
     await p2.close();
     assert(mac.platform === 'mac' && mac.keys.includes('\u2318 Command') && mac.keys.includes('\u2325 Option'), JSON.stringify(mac));
   });
@@ -1097,6 +1098,109 @@ async function freshPage() {
       window.BetterAutoHide.rescan();
     });
     await sleep(300);
+  });
+
+  await test('macOS: buttons shown behind the mod’s back are hidden again (page click, safety net, odd window ids)', async () => {
+    await page.evaluate(() => { document.getElementById('browser').classList.replace('win', 'mac'); window.BetterAutoHide.rescan(); });
+    await sleep(200);
+    assert((await lastButtons()) === '1:hidden', 'precondition: hidden');
+    await page.evaluate(() => window.__rawSetCBP(1, 'heavyPadding'));   // bypasses the wrapper
+    await page.evaluate(() => document.getElementById('page').focus()); // a click into the web page
+    await sleep(400);
+    assert((await lastButtons()) === '1:hidden', 'not hidden again after the page got focus: ' + await lastButtons());
+    await sleep(700);                                               // let the page-focus re-hides finish
+    await page.evaluate(() => window.__rawSetCBP(1, 'heavyPadding'));
+    await sleep(2300);
+    assert((await lastButtons()) === '1:hidden', 'safety net did not hide them: ' + await lastButtons());
+    await page.evaluate(() => vivaldi.windowPrivate.setControlButtonsPosition('1', 'heavyPadding'));   // id as a string
+    assert((await lastButtons()) === '1:hidden', 'a call with the id as a string slipped through');
+    const rep = await page.evaluate(() => JSON.parse(window.BetterAutoHide.report()).macButtons);
+    assert(rep.vivaldiCalls.length > 0 && rep.reasserts > 0, JSON.stringify(rep));
+    await page.mouse.move(800, 1);                                  // shown with the bar: no re-hiding while open
+    await page.waitForFunction(() => document.documentElement.getAttribute('data-sah-top') === 'open', null, { timeout: 2000 });
+    await sleep(2500);
+    assert((await lastButtons()) === '1:autohideHeavyPadding', 'safety net hid them while the top bar is open: ' + await lastButtons());
+    await page.mouse.move(800, 600);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-top'), null, { timeout: 3000 });
+    await page.evaluate(() => { document.getElementById('browser').classList.replace('mac', 'win'); window.BetterAutoHide.rescan(); });
+    await sleep(300);
+  });
+
+  console.log('Ignore key (0.8.8)');
+  await test('global ignore key: holding it, the trigger zones ignore the mouse (resting and clicking)', async () => {
+    await page.evaluate(() => window.BetterAutoHide.set({ ignoreModifier: 'shift' }));
+    await page.keyboard.down('Shift');
+    await page.mouse.move(1, 450, { steps: 3 });
+    await sleep(700);
+    const rested = await attr('data-sah-left');
+    await page.mouse.down(); await page.mouse.up();
+    await sleep(100);
+    const clicked = await attr('data-sah-left');
+    await page.keyboard.up('Shift');
+    await page.mouse.move(800, 450, { steps: 2 });
+    assert(rested === null && clicked === null, `opened while ignoring: rested=${rested} clicked=${clicked}`);
+    await page.mouse.move(1, 450, { steps: 2 });                    // without the key: as usual
+    await sleep(600);
+    assert((await attr('data-sah-left')) === 'open', 'without the key the edge must work');
+    await page.mouse.move(800, 450);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-left'), null, { timeout: 3000 });
+    await sleep(500);
+  });
+  await test('...pressing it while an edge counts down cancels it', async () => {
+    await page.mouse.move(1, 450, { steps: 2 });
+    await sleep(100);
+    assert((await status()).edges.left.state === 'armed', 'precondition: armed');
+    await page.keyboard.down('Shift');
+    await page.mouse.move(2, 460);
+    await sleep(600);
+    const r = { state: (await status()).edges.left.state, open: await attr('data-sah-left') };
+    await page.keyboard.up('Shift');
+    await page.mouse.move(800, 450, { steps: 2 });
+    assert(r.state !== 'armed' && r.open === null, JSON.stringify(r));
+    await sleep(300);
+  });
+  await test('...wins over the instant-open key and shows a warning when both are the same', async () => {
+    await page.evaluate(() => window.BetterAutoHide.set({ instantModifier: 'shift' }));
+    await page.keyboard.down('Shift');
+    await page.mouse.move(1, 450, { steps: 2 });
+    await sleep(200);
+    const open = await attr('data-sah-left');
+    await page.keyboard.up('Shift');
+    await page.mouse.move(800, 450, { steps: 2 });
+    const warn = await page.evaluate(() => { window.BetterAutoHide.openSettings(); const w = [...document.querySelectorAll('.sah-dialog .sah-ignore-global .sah-warn')].some(n => !n.hidden && n.offsetParent); document.querySelector('.sah-dialog .sah-close').click(); return w; });
+    await page.evaluate(() => window.BetterAutoHide.set({ instantModifier: 'none' }));
+    assert(open === null && warn, `open=${open} warning=${warn}`);
+    await sleep(300);
+  });
+  await test('per edge: the key moves into the edge cards and applies to that edge only', async () => {
+    const ui = await page.evaluate(() => {
+      window.BetterAutoHide.openSettings();
+      const d = document.querySelector('.sah-dialog');
+      const cb = [...d.querySelectorAll('.sah-check')].find(r => r.textContent.includes('ignore key per edge')).querySelector('input');
+      cb.click();
+      const r = { globalHidden: d.querySelector('.sah-ignore-global').hidden,
+        cards: [...d.querySelectorAll('.sah-zone .sah-edge-ignore')].filter(n => !n.hidden).length,
+        copied: ['top', 'right', 'left', 'bottom'].every(e => window.BetterAutoHide.settings.zones[e].ignoreModifier === 'shift') };
+      d.querySelector('.sah-zone[data-edge="right"] .sah-edge-ignore .sah-key[data-key="none"]').click();
+      d.querySelector('.sah-close').click();
+      return r;
+    });
+    assert(ui.globalHidden && ui.cards === 4 && ui.copied, JSON.stringify(ui));
+    await page.keyboard.down('Shift');
+    await page.mouse.move(1, 450, { steps: 2 });
+    await sleep(600);
+    const left = await attr('data-sah-left');
+    await page.mouse.move(800, 450, { steps: 2 });
+    await page.mouse.move(1598, 450, { steps: 2 });
+    await sleep(700);
+    const right = await attr('data-sah-right');
+    await page.keyboard.up('Shift');
+    await page.mouse.move(800, 450);
+    assert(left === null && right === 'open', `left=${left} right=${right}`);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-right'), null, { timeout: 3000 });
+    await page.evaluate(() => window.BetterAutoHide.set({ ignorePerEdge: false, ignoreModifier: 'none',
+      zones: { top: { ignoreModifier: 'none' }, left: { ignoreModifier: 'none' }, right: { ignoreModifier: 'none' }, bottom: { ignoreModifier: 'none' } } }));
+    await sleep(500);
   });
 
   console.log('Sync & backup (0.8.4)');

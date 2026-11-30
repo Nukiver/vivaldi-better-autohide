@@ -36,6 +36,8 @@ Better Auto-Hide replaces it:
 - **Looks like Vivaldi:** floating frosted-glass tiles in your theme colour.
 - **Corners and scrollbars handled:** you choose which edge wins in a corner, and
   *Click-through* keeps the page's scrollbar usable.
+- **Optional keys:** hold one to open a bar instantly, or one to make the edges
+  ignore the mouse (to reach a scrollbar, the taskbar or another monitor).
 - **Settings inside Vivaldi**, live in every window, with Vivaldi Sync and file export.
 
 ## Installation

@@ -1,5 +1,5 @@
 /*!
- * Better Auto-Hide for Vivaldi  –  v0.8.7.2
+ * Better Auto-Hide for Vivaldi  –  v0.8.8
  * https://github.com/YOUR-GITHUB-USER/vivaldi-better-autohide
  * MIT License
  *
@@ -75,7 +75,7 @@
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.7.2';
+  const VERSION = '0.8.8';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
   const SYNC_KEY = 'smartAutoHide.sync.v1';            // copy in chrome.storage.sync (Vivaldi Sync)
   const SAVED_AT_KEY = 'smartAutoHide.savedAt.v1';     // when settings were last changed on THIS device
@@ -130,6 +130,7 @@
     FRAME_GRACE_MS: 500,           // normal window: pointer on the resize border – wait before closing
     FRAME_EDGE_HOLD_MS: 1500,      // normal window: bar opened from the resize border stays this long without events
     ENTRY_SLACK_PX: 8,             // entering the window this close to a trigger zone counts as touching the edge
+    MAC_BUTTONS_REASSERT_MS: 2000, // macOS: say "hidden" again this often while the buttons should be hidden
     PASS_THROUGH_MS: 4000,         // click-through edges: how long the trigger zone steps aside after a click/wheel
     PANEL_NOTIFY_MS: 4000,         // a panel Vivaldi opened by itself stays visible this long
     TRACE_SIZE: 200,               // entries kept for BetterAutoHide.report()
@@ -167,10 +168,10 @@
   const DEFAULTS = {
     enabled: true,
     zones: {
-      top:    { enabled: true, openDelay: 150, closeDelay: 350, triggerSize: 3, clickThrough: false },
-      left:   { enabled: true, openDelay: 400, closeDelay: 350, triggerSize: 6, clickThrough: false },
-      right:  { enabled: true, openDelay: 450, closeDelay: 400, triggerSize: 6, clickThrough: false },
-      bottom: { enabled: true, openDelay: 200, closeDelay: 300, triggerSize: 3, clickThrough: false },
+      top:    { enabled: true, openDelay: 150, closeDelay: 350, triggerSize: 3, clickThrough: false, ignoreModifier: 'none' },
+      left:   { enabled: true, openDelay: 400, closeDelay: 350, triggerSize: 6, clickThrough: false, ignoreModifier: 'none' },
+      right:  { enabled: true, openDelay: 450, closeDelay: 400, triggerSize: 6, clickThrough: false, ignoreModifier: 'none' },
+      bottom: { enabled: true, openDelay: 200, closeDelay: 300, triggerSize: 3, clickThrough: false, ignoreModifier: 'none' },
     },
     /**
      * Look of the floating toolbar tile. One global set by default; with
@@ -194,6 +195,8 @@
     syncWithVivaldi: true,   // share the settings between devices through Vivaldi Sync (per device)
     instantModifier: 'none',
     requireModifier: false,  // forum request: toolbars open ONLY while the instant-open key is held
+    ignoreModifier: 'none',  // while held, the trigger zones ignore the mouse (global)
+    ignorePerEdge: false,    // true: zones[edge].ignoreModifier instead of ignoreModifier
     staleHoverMs: 6000,      // anti-stuck: close if the mouse "rests" on a bar this long (0 = off)
     debug: false,
   };
@@ -236,6 +239,12 @@
       mod_ctrl_mac: '\u2303 Control', mod_alt_mac: '\u2325 Option', mod_shift_mac: '\u21e7 Shift',
       requireModifier: 'Open toolbars ONLY while this key is held (no accidental opening at all)',
       requireModifierHint: 'Press the key first, then move to the edge. Clicking the edge and keyboard focus (e.g. Ctrl+L) still work.',
+      ignoreModifier: 'Ignore key',
+      ignoreModifierHint: 'While you hold this key, the trigger zones ignore the mouse: nothing opens, not even by clicking the edge \u2013 handy to reach a scrollbar, the taskbar or another monitor. Hold it before you reach the edge. Toolbars that are already open behave as usual.',
+      ignorePerEdge: 'Choose the ignore key per edge',
+      ignorePerEdgeHint: 'Off: one key for all edges. On: each edge card above gets its own ignore key.',
+      ignoreConflict: 'Same key as the instant-open key: ignoring wins.',
+      statusIgnore: 'ignore',
       statusShow: 'show', statusHide: 'hide', statusOff: 'Off', statusNoBar: 'No toolbar in this window',
       perEdgeActive: 'Each edge above now has its own \u201cAppearance\u201d section. Your global values are kept and come back when you turn this off.',
       troubleshooting: 'Troubleshooting',
@@ -319,6 +328,12 @@
       mod_ctrl_mac: '\u2303 Control', mod_alt_mac: '\u2325 Option', mod_shift_mac: '\u21e7 Umschalt',
       requireModifier: 'Leisten NUR \u00f6ffnen, solange diese Taste gehalten wird (kein versehentliches \u00d6ffnen mehr)',
       requireModifierHint: 'Erst die Taste dr\u00fccken, dann zur Kante fahren. Klick auf den Rand und Tastaturfokus (z.\u00a0B. Strg+L) funktionieren weiterhin.',
+      ignoreModifier: 'Ignorier-Taste',
+      ignoreModifierHint: 'Solange du diese Taste h\u00e4ltst, ignorieren die Ausl\u00f6sezonen die Maus: Nichts \u00f6ffnet sich, auch nicht per Klick auf den Rand \u2013 praktisch, um eine Scrollleiste, die Taskleiste oder einen anderen Monitor zu erreichen. Vor dem Erreichen der Kante dr\u00fccken. Bereits offene Leisten verhalten sich normal.',
+      ignorePerEdge: 'Ignorier-Taste pro Kante festlegen',
+      ignorePerEdgeHint: 'Aus: eine Taste f\u00fcr alle Kanten. An: Jede Kanten-Karte oben bekommt ihre eigene Ignorier-Taste.',
+      ignoreConflict: 'Gleiche Taste wie die Sofort-\u00d6ffnen-Taste: Ignorieren gewinnt.',
+      statusIgnore: 'ignorieren',
       statusShow: 'ein', statusHide: 'aus', statusOff: 'Aus', statusNoBar: 'In diesem Fenster keine Leiste',
       perEdgeActive: 'Jede Kante oben hat jetzt einen eigenen Abschnitt \u201eDarstellung\u201c. Deine globalen Werte bleiben erhalten und gelten wieder, wenn du das ausschaltest.',
       troubleshooting: 'Fehlersuche',
@@ -509,8 +524,9 @@
     return e.clientX <= m || e.clientY <= m || e.clientX >= window.innerWidth - 1 - m || e.clientY >= window.innerHeight - 1 - m;
   }
 
-  function modifierHeld(e) {
-    switch (settings.instantModifier) {
+  function keyHeld(key, e) {
+    if (!e) return false;
+    switch (key) {
       case 'ctrl': return !!e.ctrlKey;
       case 'alt': return !!e.altKey;
       case 'shift': return !!e.shiftKey;
@@ -518,6 +534,21 @@
       default: return false;
     }
   }
+
+  function modifierHeld(e) { return keyHeld(settings.instantModifier, e); }
+
+  /** The ignore key of an edge (global, or per edge). */
+  function ignoreKeyOf(edge) {
+    return settings.ignorePerEdge ? settings.zones[edge].ignoreModifier : settings.ignoreModifier;
+  }
+
+  /**
+   * Ignore key held → this edge's trigger zone ignores the mouse (to reach a
+   * scrollbar, the taskbar or another monitor). Wins over the instant-open key.
+   * Like that key, only modifier keys: while a page has focus, the browser UI
+   * only learns from mouse events whether they are held.
+   */
+  function ignoring(zone, e) { return keyHeld(ignoreKeyOf(zone.edge), e); }
 
   /** "250", "250ms", "1.5s", "1,5 s", "17 sek", "2min" → milliseconds (or null if invalid). */
   function parseDuration(raw, lim) {
@@ -719,6 +750,9 @@
       s.priority = raw.priority.slice();
     }
     if (s.instantModifier === 'meta' && detectPlatform() === 'win') s.instantModifier = 'none';
+    if (MODIFIERS.includes(raw.ignoreModifier)) s.ignoreModifier = raw.ignoreModifier;
+    if (s.ignoreModifier === 'meta' && detectPlatform() === 'win') s.ignoreModifier = 'none';
+    s.ignorePerEdge = typeof raw.ignorePerEdge === 'boolean' ? raw.ignorePerEdge : DEFAULTS.ignorePerEdge;
     // Appearance. Older versions: animationMs/tileGap/tileRadius were global and
     // opacity/blur lived per edge (0.4) or globally as barOpacity/barBlur (0.3).
     const rl = raw.look || {};
@@ -744,7 +778,9 @@
         closeDelay: clampNumber(rz.closeDelay, LIMITS.delay, dz.closeDelay),
         triggerSize: clampNumber(rz.triggerSize, LIMITS.trigger, dz.triggerSize),
         clickThrough: typeof rz.clickThrough === 'boolean' ? rz.clickThrough : dz.clickThrough,
+        ignoreModifier: MODIFIERS.includes(rz.ignoreModifier) ? rz.ignoreModifier : dz.ignoreModifier,
       };
+      if (s.zones[e].ignoreModifier === 'meta' && detectPlatform() === 'win') s.zones[e].ignoreModifier = 'none';
       const zl = rz.look || {};
       s.zones[e].look = {
         opacity: clampNumber(zl.opacity ?? rz.opacity, LIMITS.opacity, s.look.opacity),
@@ -1493,6 +1529,7 @@
         zone.requireMove = false;
       }
       if (ignore(e)) return;
+      if (ignoring(zone, e)) { if (zone.state === 'armed') { disarm(zone); log(zone.edge, 'ignore key held'); } return; }
       if (zone.state === 'idle') arm(zone, e);
       else if (zone.state === 'armed' && modifierHeld(e)) openZone(zone, 'modifier');
     });
@@ -1504,7 +1541,7 @@
     });
     s.addEventListener('pointerdown', e => {
       if (clickThrough()) { e.preventDefault(); stepAside(zone, `button ${e.button}`); return; }
-      if (e.button === 0 && settings.clickEdgeOpensNow) { e.preventDefault(); openZone(zone, 'edge click'); }
+      if (e.button === 0 && settings.clickEdgeOpensNow && !ignoring(zone, e)) { e.preventDefault(); openZone(zone, 'edge click'); }
     });
     // A page scrollbar under the strip: the wheel is meant for the page.
     s.addEventListener('wheel', () => { if (clickThrough()) stepAside(zone, 'wheel'); }, { passive: true });
@@ -1622,7 +1659,7 @@
    * remembered (to restore exactly its position) and, while the top edge is
    * hidden, turned into 'hidden'. Everywhere else the wrapper is a no-op.
    */
-  const macButtons = { orig: null, wanted: null, applied: null, hidden: false };
+  const macButtons = { orig: null, wanted: null, applied: null, hidden: false, calls: [], reasserts: 0 };
 
   function windowId() {
     return typeof window.vivaldiWindowId === 'number' ? window.vivaldiWindowId : null;
@@ -1663,13 +1700,17 @@
     macButtons.orig = (...args) => orig.apply(wp, args);
     try {
       wp.setControlButtonsPosition = function (id, position, ...rest) {
-        if (windowId() === null || id === windowId()) {
+        if (id == null || windowId() === null || String(id) === String(windowId())) {
+          const asked = position;
           macButtons.wanted = position;
           if (position !== 'hidden' && MAC_POSITIONS.includes(position) && detectNativeAutoHide()) {
             try { localStorage.setItem(OAH_BUTTONS_KEY, position); } catch (_) { /* ignore */ }   // Vivaldi's own auto-hide is on: learn
           }
           if (position !== 'hidden') position = macButtons.hidden ? 'hidden' : visibleMacPosition();
           macButtons.applied = position;
+          macButtons.calls.push(`${new Date().toISOString().slice(11, 23)} ${asked}\u2192${position}`);
+          if (macButtons.calls.length > 10) macButtons.calls.shift();
+          if (settings) log('top', 'Vivaldi positions the window buttons', asked, position !== asked ? `\u2192 ${position}` : '');
         }
         return orig.call(this, id, position, ...rest);
       };
@@ -1707,6 +1748,28 @@
     }
   }
 
+  /*
+   * Seen on macOS: after a click into a web page the buttons were back, although
+   * Vivaldi's calls go through our wrapper. Whatever brings them back (macOS
+   * re-laying out the title bar when the window/page takes focus, or a call that
+   * bypasses the wrapper), we simply say "hidden" again: right after focus
+   * changes, and every few seconds as a safety net. Repeating "hidden" is harmless.
+   */
+  function reassertMacButtons(why) {
+    if (PLATFORM !== 'mac' || !macButtons.orig || macButtons.applied !== 'hidden' || windowId() === null) return;
+    try {
+      const r = macButtons.orig(windowId(), 'hidden');
+      if (r && typeof r.catch === 'function') r.catch(() => {});
+      macButtons.reasserts++;
+      if (why !== 'periodic') log('top', 'window buttons: hidden again', why);
+    } catch (_) { /* ignore */ }
+  }
+
+  function reassertMacButtonsSoon(why) {
+    if (PLATFORM !== 'mac' || macButtons.applied !== 'hidden') return;
+    for (const ms of [30, 250, 800]) setTimeout(() => reassertMacButtons(why), ms);
+  }
+
   /** Show the top toolbar for a few seconds (preview of the window-button position). */
   function previewTop() {
     const z = zones.top;
@@ -1735,6 +1798,7 @@
   function arm(zone, e) {
     if (!canUse(zone) || Date.now() < zone.suppressUntil) return;
     if (zone.state === 'open') return;
+    if (e && ignoring(zone, e)) { if (zone.state === 'armed') disarm(zone); return; }
     if (zone.state === 'closing') { openZone(zone, 're-entered'); return; }
     // "Only while the key is held": without the key nothing happens (window-frame events carry no key info).
     if (settings.requireModifier && settings.instantModifier !== 'none' && !(e && modifierHeld(e))) return;
@@ -2209,10 +2273,14 @@
       }, 0);
     });
 
-    document.addEventListener('visibilitychange', () => { if (document.hidden) closeAll(true, 'window hidden'); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) closeAll(true, 'window hidden'); else reassertMacButtonsSoon('window visible'); });
+    window.addEventListener('focus', () => reassertMacButtonsSoon('window focused'));
+    window.addEventListener('blur', () => reassertMacButtonsSoon('window lost focus'));
+    setInterval(() => reassertMacButtons('periodic'), TIMING.MAC_BUTTONS_REASSERT_MS);
 
     document.addEventListener('focusin', e => {
       focusAt = Date.now();
+      reassertMacButtonsSoon('focus changed');
       const target = e.target;
       const zone = zoneOf(target);
       if (zone) {
@@ -2238,6 +2306,11 @@
     document.addEventListener('focusout', e => {
       const zone = zoneOf(e.target);
       if (zone) setTimeout(() => evaluate(zone), 0);
+    }, capture);
+
+    // Ignore key pressed while a zone is already counting down (only seen while the UI has focus).
+    document.addEventListener('keydown', e => {
+      for (const z of ZONES) if (z.state === 'armed' && ignoring(z, e)) { disarm(z); log(z.edge, 'ignore key pressed'); }
     }, capture);
 
     document.addEventListener('keydown', e => {
@@ -2379,6 +2452,23 @@
     ];
   }
 
+  /** Turning "per edge" on starts every edge from the global ignore key (unless edges were already set). */
+  function setIgnorePerEdge(on) {
+    update(s => {
+      s.ignorePerEdge = on;
+      if (on && EDGES.every(e => s.zones[e].ignoreModifier === 'none')) {
+        for (const e of EDGES) s.zones[e].ignoreModifier = s.ignoreModifier;
+      }
+    });
+  }
+
+  /** "Same key as the instant-open key" warning under an ignore-key picker. */
+  function conflictNote(get, bind) {
+    const note = h('small', { class: 'sah-hint sah-block sah-warn', text: t('ignoreConflict') });
+    bind(() => { note.hidden = get() === 'none' || get() !== settings.instantModifier; });
+    return note;
+  }
+
   /** Turning "per edge" on starts every edge from the global look (unless edges were already customised). */
   function setLookPerEdge(on) {
     update(s => {
@@ -2480,6 +2570,10 @@
     const detected = h('div', { class: 'sah-detected' });
     const solidNote = h('small', { class: 'sah-hint sah-block sah-solid-note', text: t('solidNote') });
     // Per-edge appearance: only present while "Set appearance per edge" is on (values are kept).
+    // Per-edge ignore key: only present while "Choose the ignore key per edge" is on.
+    const edgeIgnore = h('div', { class: 'sah-edge-ignore' },
+      keyRow(t('ignoreModifier'), t('ignoreModifierHint'), () => z().ignoreModifier, v => setZ('ignoreModifier', v), bind),
+      conflictNote(() => z().ignoreModifier, bind));
     const lookSection = h('div', { class: 'sah-edge-look' },
       h('h4', { class: 'sah-subhead', text: t('edgeLook') }),
       h('small', { class: 'sah-hint sah-block', text: t('lookHint') }),
@@ -2493,6 +2587,7 @@
         rangeRow(t('triggerSize'), 'px', LIMITS.trigger, parsePx, () => z().triggerSize, v => setZ('triggerSize', v), bind, t('triggerSizeHint')),
         checkboxRow(t('clickThrough'), () => z().clickThrough, v => setZ('clickThrough', v), bind),
         h('small', { class: 'sah-hint sah-block sah-check-hint', text: t('clickThroughHint') }),
+        edgeIgnore,
         solidNote,
         lookSection));
     card.open = !!(uiState().open || {})[edge];
@@ -2503,11 +2598,13 @@
       detected.hidden = !state.browserWindow;
       detected.textContent = names.length ? `${t('detectedHere')} ${names.join(', ')}` : t('noBarHere');
       lookSection.hidden = !settings.lookPerEdge;
+      edgeIgnore.hidden = !settings.ignorePerEdge;
       solidNote.hidden = !(zones[edge].solid && state.browserWindow);
       status.textContent = noBar ? t('statusNoBar')
         : !z().enabled ? t('statusOff')
         : `${t('statusShow')} ${z().openDelay} ms · ${t('statusHide')} ${z().closeDelay} ms · ${z().triggerSize} px`
-          + (z().clickThrough ? ` · ${t('statusClickThrough')}` : '');
+          + (z().clickThrough ? ` · ${t('statusClickThrough')}` : '')
+          + (settings.ignorePerEdge && z().ignoreModifier !== 'none' ? ` · ${t('statusIgnore')}: ${keyLabel(z().ignoreModifier)}` : '');
       card.classList.toggle('sah-empty', noBar);
       card.classList.toggle('sah-off', !z().enabled);
     });
@@ -2535,6 +2632,11 @@
       checkboxRow(t('requireModifier'), () => settings.requireModifier, setKey('requireModifier'), bind),
       h('small', { class: 'sah-hint sah-block', text: t('requireModifierHint') }));
     bind(() => { requireRow.hidden = settings.instantModifier === 'none'; });
+    // Ignore key: here for all edges – or, per edge, inside each edge card.
+    const globalIgnore = h('div', { class: 'sah-ignore-global' },
+      keyRow(t('ignoreModifier'), t('ignoreModifierHint'), () => settings.ignoreModifier, setKey('ignoreModifier'), bind),
+      conflictNote(() => settings.ignoreModifier, bind));
+    bind(() => { globalIgnore.hidden = settings.ignorePerEdge; });
     // macOS only: the native window buttons.
     const macButtonsRow = h('div', { class: 'sah-mac-only' },
       checkboxRow(t('hideMacButtons'), () => settings.hideMacButtons, setKey('hideMacButtons'), bind),
@@ -2599,6 +2701,9 @@
           .map(key => checkboxRow(t(key), () => settings[key], setKey(key), bind)),
         keyRow(t('instantModifier'), t('instantModifierHint'), () => settings.instantModifier, setKey('instantModifier'), bind),
         requireRow,
+        globalIgnore,
+        checkboxRow(t('ignorePerEdge'), () => settings.ignorePerEdge, setIgnorePerEdge, bind),
+        h('small', { class: 'sah-hint sah-block sah-check-hint', text: t('ignorePerEdgeHint') }),
         rangeRow(t('staleHoverMs'), 'ms', LIMITS.stale, parseDuration, () => settings.staleHoverMs, setKey('staleHoverMs'), bind, t('staleHoverHint')),
         macButtonsRow,
         h('h4', { class: 'sah-subhead', text: t('priorityHead') }),
@@ -2767,7 +2872,7 @@
       layout: layoutReport(),
       settings,
       sync: { available: !!syncStorage, savedAt: getSavedAt(), ...syncState },
-      macButtons: { api: !!macButtons.orig, vivaldiWants: macButtons.wanted, applied: macButtons.applied, hidden: macButtons.hidden, autoHidePreset: autoHideMacPosition() },
+      macButtons: { api: !!macButtons.orig, vivaldiWants: macButtons.wanted, applied: macButtons.applied, hidden: macButtons.hidden, autoHidePreset: autoHideMacPosition(), vivaldiCalls: macButtons.calls.slice(), reasserts: macButtons.reasserts },
       trace,
     }, null, 1),
   });
