@@ -259,7 +259,7 @@ html[data-sah-debug][data-sah-active] [data-sah-zone] { outline: 1px dashed rgba
 .sah-key:focus-visible { outline: 2px solid var(--sah-accent); outline-offset: 2px; }
 .sah-note[hidden], .sah-require[hidden] { display: none; }
 .sah-require { margin: 2px 0 8px calc(10.5em + 12px); }
-.sah-mac-only[hidden], .sah-sync[hidden], .sah-ignore-global[hidden], .sah-edge-ignore[hidden] { display: none; }
+.sah-mac-only[hidden], .sah-sync[hidden], .sah-ignore-global[hidden], .sah-edge-ignore[hidden], .sah-ignore-release[hidden] { display: none; }
 .sah-warn { color: #e5a000; }
 .sah-warn[hidden] { display: none; }
 .sah-backup-msg:empty { display: none; }

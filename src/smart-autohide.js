@@ -1,5 +1,5 @@
 /*!
- * Better Auto-Hide for Vivaldi  –  v0.8.8
+ * Better Auto-Hide for Vivaldi  –  v0.8.9
  * https://github.com/YOUR-GITHUB-USER/vivaldi-better-autohide
  * MIT License
  *
@@ -75,7 +75,7 @@
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.8';
+  const VERSION = '0.8.9';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
   const SYNC_KEY = 'smartAutoHide.sync.v1';            // copy in chrome.storage.sync (Vivaldi Sync)
   const SAVED_AT_KEY = 'smartAutoHide.savedAt.v1';     // when settings were last changed on THIS device
@@ -154,6 +154,7 @@
     opacity: { min: 10, sliderMax: 100, step: 5,  hardMax: 100 },     // %
     stale:   { min: 0, sliderMax: 20000, step: 500, hardMax: 3600000 }, // ms (0 = off)
     handoff: { min: 0, sliderMax: 1000, step: 50, hardMax: 10000 },   // ms
+    ignoreRelease: { min: 0, sliderMax: 2000, step: 50, hardMax: 60000 }, // ms
     blur:    { min: 0, sliderMax: 40, step: 1, hardMax: 200 },        // px
     gap:     { min: 0, sliderMax: 24, step: 1, hardMax: 200 },        // px
     radius:  { min: 0, sliderMax: 24, step: 1, hardMax: 200 },        // px
@@ -168,10 +169,10 @@
   const DEFAULTS = {
     enabled: true,
     zones: {
-      top:    { enabled: true, openDelay: 150, closeDelay: 350, triggerSize: 3, clickThrough: false, ignoreModifier: 'none' },
-      left:   { enabled: true, openDelay: 400, closeDelay: 350, triggerSize: 6, clickThrough: false, ignoreModifier: 'none' },
-      right:  { enabled: true, openDelay: 450, closeDelay: 400, triggerSize: 6, clickThrough: false, ignoreModifier: 'none' },
-      bottom: { enabled: true, openDelay: 200, closeDelay: 300, triggerSize: 3, clickThrough: false, ignoreModifier: 'none' },
+      top:    { enabled: true, openDelay: 150, closeDelay: 350, triggerSize: 3, clickThrough: false, ignoreModifier: 'none', ignoreReleaseMs: 0 },
+      left:   { enabled: true, openDelay: 400, closeDelay: 350, triggerSize: 6, clickThrough: false, ignoreModifier: 'none', ignoreReleaseMs: 0 },
+      right:  { enabled: true, openDelay: 450, closeDelay: 400, triggerSize: 6, clickThrough: false, ignoreModifier: 'none', ignoreReleaseMs: 0 },
+      bottom: { enabled: true, openDelay: 200, closeDelay: 300, triggerSize: 3, clickThrough: false, ignoreModifier: 'none', ignoreReleaseMs: 0 },
     },
     /**
      * Look of the floating toolbar tile. One global set by default; with
@@ -197,6 +198,7 @@
     requireModifier: false,  // forum request: toolbars open ONLY while the instant-open key is held
     ignoreModifier: 'none',  // while held, the trigger zones ignore the mouse (global)
     ignorePerEdge: false,    // true: zones[edge].ignoreModifier instead of ignoreModifier
+    ignoreReleaseMs: 0,      // after releasing the ignore key, keep ignoring this long (global)
     staleHoverMs: 6000,      // anti-stuck: close if the mouse "rests" on a bar this long (0 = off)
     debug: false,
   };
@@ -244,6 +246,10 @@
       ignorePerEdge: 'Choose the ignore key per edge',
       ignorePerEdgeHint: 'Off: one key for all edges. On: each edge card above gets its own ignore key.',
       ignoreConflict: 'Same key as the instant-open key: ignoring wins.',
+      ignoreConflictRequire: 'Same key as the instant-open key, and toolbars open ONLY while that key is held: this edge can\u2019t be opened with the mouse at all.',
+      ignoreAltNote: 'Note: pressing Alt on its own can also open Vivaldi\u2019s menu. Ctrl or Shift avoid that.',
+      ignoreReleaseMs: 'Keep ignoring after release',
+      ignoreReleaseHint: 'After you let go of the key, the trigger zones keep ignoring the mouse this long, then work as usual again (0 = right away). Counted from when the mouse next moves, if a web page has focus.',
       statusIgnore: 'ignore',
       statusShow: 'show', statusHide: 'hide', statusOff: 'Off', statusNoBar: 'No toolbar in this window',
       perEdgeActive: 'Each edge above now has its own \u201cAppearance\u201d section. Your global values are kept and come back when you turn this off.',
@@ -333,6 +339,10 @@
       ignorePerEdge: 'Ignorier-Taste pro Kante festlegen',
       ignorePerEdgeHint: 'Aus: eine Taste f\u00fcr alle Kanten. An: Jede Kanten-Karte oben bekommt ihre eigene Ignorier-Taste.',
       ignoreConflict: 'Gleiche Taste wie die Sofort-\u00d6ffnen-Taste: Ignorieren gewinnt.',
+      ignoreConflictRequire: 'Gleiche Taste wie die Sofort-\u00d6ffnen-Taste, und Leisten \u00f6ffnen NUR mit dieser Taste: Diese Kante l\u00e4sst sich mit der Maus gar nicht mehr \u00f6ffnen.',
+      ignoreAltNote: 'Hinweis: Alt allein gedr\u00fcckt kann auch Vivaldis Men\u00fc \u00f6ffnen. Strg oder Umschalt vermeiden das.',
+      ignoreReleaseMs: 'Nach dem Loslassen weiter ignorieren',
+      ignoreReleaseHint: 'Nach dem Loslassen der Taste ignorieren die Ausl\u00f6sezonen die Maus noch so lange, danach funktionieren sie wieder normal (0 = sofort). Hat eine Webseite den Fokus, z\u00e4hlt es ab der n\u00e4chsten Mausbewegung.',
       statusIgnore: 'ignorieren',
       statusShow: 'ein', statusHide: 'aus', statusOff: 'Aus', statusNoBar: 'In diesem Fenster keine Leiste',
       perEdgeActive: 'Jede Kante oben hat jetzt einen eigenen Abschnitt \u201eDarstellung\u201c. Deine globalen Werte bleiben erhalten und gelten wieder, wenn du das ausschaltest.',
@@ -453,6 +463,8 @@
     pointerAt: 0,         // last mouse activity there
     closedAt: 0,          // when this edge last closed (hand-over grace for the other edges)
     passTimer: 0,         // click-through: the strip has stepped aside until this timer fires
+    inStrip: false,       // mouse is over the trigger strip
+    ignoreTimer: 0,       // ignore key released: re-check when the release delay ends
   }]));
   const ZONES = EDGES.map(e => zones[e]);
 
@@ -548,7 +560,64 @@
    * Like that key, only modifier keys: while a page has focus, the browser UI
    * only learns from mouse events whether they are held.
    */
-  function ignoring(zone, e) { return keyHeld(ignoreKeyOf(zone.edge), e); }
+  function ignoring(zone, e) {
+    const key = ignoreKeyOf(zone.edge);
+    if (key === 'none') return false;
+    if (e) noteKeys(e);
+    if (keyState[key].held) { keyState[key].used = true; return true; }   // it really kept an edge shut
+    return ignoreLeft(zone) > 0;
+  }
+
+  /**
+   * The mouse rests in the strip while the release delay runs out: no new event
+   * would arrive, so check again when it ends – then the edge works as usual.
+   */
+  function rearmAfterIgnore(zone) {
+    const left = ignoreLeft(zone);
+    if (left <= 0 || keyState[ignoreKeyOf(zone.edge)].held) return;
+    clearTimeout(zone.ignoreTimer);
+    zone.ignoreTimer = setTimeout(() => {
+      zone.ignoreTimer = 0;
+      if (zone.inStrip && zone.state === 'idle' && !ignoring(zone, null)) arm(zone, null);
+    }, left + 10);
+  }
+
+  /** Optional delay after releasing the ignore key: how long this edge keeps ignoring (ms). */
+  function ignoreReleaseOf(edge) {
+    return settings.ignorePerEdge ? settings.zones[edge].ignoreReleaseMs : settings.ignoreReleaseMs;
+  }
+  function ignoreLeft(zone) {
+    const key = ignoreKeyOf(zone.edge);
+    if (key === 'none' || !keyState[key].releasedAt) return 0;
+    return ignoreReleaseOf(zone.edge) - (Date.now() - keyState[key].releasedAt);
+  }
+
+  /*
+   * Which modifier keys are held, as last seen in a mouse or key event. While a
+   * page has focus we only learn of a release with the next mouse movement, so
+   * "released at" is when we NOTICED it – the release delay never ends early.
+   *
+   * Overlapping keys, all decided here or in arm():
+   *  - ignore key = instant-open key → ignoring wins (the settings warn)
+   *  - both held, or the instant key during the release delay → ignoring wins
+   *  - ignore key used in a shortcut away from the edges → no release delay
+   */
+  const keyState = {};
+  for (const k of MODIFIERS) keyState[k] = { held: false, used: false, releasedAt: 0 };
+  function noteKeys(e) {
+    if (!e || typeof e.shiftKey !== 'boolean') return;
+    const now = Date.now();
+    for (const k of ['ctrl', 'alt', 'shift', 'meta']) {
+      const held = keyHeld(k, e);
+      if (keyState[k].held && !held) {
+        // The release delay only follows a press that actually kept an edge shut – not
+        // the same key used in a shortcut (Ctrl+T, Shift+click …) somewhere else.
+        if (keyState[k].used) keyState[k].releasedAt = now;
+        keyState[k].used = false;
+      }
+      keyState[k].held = held;
+    }
+  }
 
   /** "250", "250ms", "1.5s", "1,5 s", "17 sek", "2min" → milliseconds (or null if invalid). */
   function parseDuration(raw, lim) {
@@ -753,6 +822,7 @@
     if (MODIFIERS.includes(raw.ignoreModifier)) s.ignoreModifier = raw.ignoreModifier;
     if (s.ignoreModifier === 'meta' && detectPlatform() === 'win') s.ignoreModifier = 'none';
     s.ignorePerEdge = typeof raw.ignorePerEdge === 'boolean' ? raw.ignorePerEdge : DEFAULTS.ignorePerEdge;
+    s.ignoreReleaseMs = clampNumber(raw.ignoreReleaseMs, LIMITS.ignoreRelease, DEFAULTS.ignoreReleaseMs);
     // Appearance. Older versions: animationMs/tileGap/tileRadius were global and
     // opacity/blur lived per edge (0.4) or globally as barOpacity/barBlur (0.3).
     const rl = raw.look || {};
@@ -779,6 +849,7 @@
         triggerSize: clampNumber(rz.triggerSize, LIMITS.trigger, dz.triggerSize),
         clickThrough: typeof rz.clickThrough === 'boolean' ? rz.clickThrough : dz.clickThrough,
         ignoreModifier: MODIFIERS.includes(rz.ignoreModifier) ? rz.ignoreModifier : dz.ignoreModifier,
+        ignoreReleaseMs: clampNumber(rz.ignoreReleaseMs, LIMITS.ignoreRelease, dz.ignoreReleaseMs),
       };
       if (s.zones[e].ignoreModifier === 'meta' && detectPlatform() === 'win') s.zones[e].ignoreModifier = 'none';
       const zl = rz.look || {};
@@ -1522,14 +1593,18 @@
     const clickThrough = () => settings.zones[zone.edge].clickThrough;
     // Click-through edges ignore the mouse while a button is held (dragging a scrollbar thumb, selecting text).
     const ignore = e => clickThrough() && e.buttons;
-    s.addEventListener('pointerenter', e => { if (!zone.requireMove && !ignore(e)) arm(zone, e); });
+    s.addEventListener('pointerenter', e => { zone.inStrip = true; if (!zone.requireMove && !ignore(e)) arm(zone, e); });
     s.addEventListener('pointermove', e => {
       if (zone.requireMove) {
         if (!e.movementX && !e.movementY) return;   // synthetic move after a layout change
         zone.requireMove = false;
       }
       if (ignore(e)) return;
-      if (ignoring(zone, e)) { if (zone.state === 'armed') { disarm(zone); log(zone.edge, 'ignore key held'); } return; }
+      if (ignoring(zone, e)) {
+        if (zone.state === 'armed') { disarm(zone); log(zone.edge, 'ignore key held'); }
+        rearmAfterIgnore(zone);
+        return;
+      }
       if (zone.state === 'idle') arm(zone, e);
       else if (zone.state === 'armed' && modifierHeld(e)) openZone(zone, 'modifier');
     });
@@ -1537,6 +1612,7 @@
       // Leaving the document over the window border is handled centrally (onEdgeExit):
       // at the top of a maximized window that means "pressed against the edge", not "gone".
       if (!e.relatedTarget) return;
+      zone.inStrip = false;
       disarm(zone);
     });
     s.addEventListener('pointerdown', e => {
@@ -1798,7 +1874,7 @@
   function arm(zone, e) {
     if (!canUse(zone) || Date.now() < zone.suppressUntil) return;
     if (zone.state === 'open') return;
-    if (e && ignoring(zone, e)) { if (zone.state === 'armed') disarm(zone); return; }
+    if (ignoring(zone, e)) { if (zone.state === 'armed') disarm(zone); rearmAfterIgnore(zone); return; }
     if (zone.state === 'closing') { openZone(zone, 're-entered'); return; }
     // "Only while the key is held": without the key nothing happens (window-frame events carry no key info).
     if (settings.requireModifier && settings.instantModifier !== 'none' && !(e && modifierHeld(e))) return;
@@ -2178,6 +2254,7 @@
 
     // Mouse is back in the UI after a menu closed / button released → release holds.
     document.addEventListener('pointermove', e => {
+      noteKeys(e);   // ignore key: notice its release anywhere in the UI
       const now = Date.now();
       if (e.movementX || e.movementY) {          // real movement (not a synthetic layout-change event)
         lastUiPointerAt = now;
@@ -2312,6 +2389,7 @@
     document.addEventListener('keydown', e => {
       for (const z of ZONES) if (z.state === 'armed' && ignoring(z, e)) { disarm(z); log(z.edge, 'ignore key pressed'); }
     }, capture);
+    document.addEventListener('keyup', noteKeys, capture);
 
     document.addEventListener('keydown', e => {
       lastKeyAt = Date.now();
@@ -2457,16 +2535,31 @@
     update(s => {
       s.ignorePerEdge = on;
       if (on && EDGES.every(e => s.zones[e].ignoreModifier === 'none')) {
-        for (const e of EDGES) s.zones[e].ignoreModifier = s.ignoreModifier;
+        for (const e of EDGES) { s.zones[e].ignoreModifier = s.ignoreModifier; s.zones[e].ignoreReleaseMs = s.ignoreReleaseMs; }
       }
     });
   }
 
+  /** "Keep ignoring after release" slider – only shown once a key is picked. */
+  function releaseRow(getKey, get, set, bind) {
+    const row = h('div', { class: 'sah-ignore-release' },
+      rangeRow(t('ignoreReleaseMs'), 'ms', LIMITS.ignoreRelease, parseDuration, get, set, bind, t('ignoreReleaseHint')));
+    bind(() => { row.hidden = getKey() === 'none'; });
+    return row;
+  }
+
   /** "Same key as the instant-open key" warning under an ignore-key picker. */
   function conflictNote(get, bind) {
-    const note = h('small', { class: 'sah-hint sah-block sah-warn', text: t('ignoreConflict') });
-    bind(() => { note.hidden = get() === 'none' || get() !== settings.instantModifier; });
-    return note;
+    const note = h('small', { class: 'sah-hint sah-block sah-warn sah-ignore-conflict' });
+    const alt = h('small', { class: 'sah-hint sah-block sah-warn sah-ignore-alt', text: t('ignoreAltNote') });
+    bind(() => {
+      const key = get();
+      const same = key !== 'none' && key === settings.instantModifier;
+      note.hidden = !same;
+      note.textContent = same && settings.requireModifier ? t('ignoreConflictRequire') : t('ignoreConflict');
+      alt.hidden = !(key === 'alt' && PLATFORM !== 'mac');
+    });
+    return h('div', {}, note, alt);
   }
 
   /** Turning "per edge" on starts every edge from the global look (unless edges were already customised). */
@@ -2573,7 +2666,8 @@
     // Per-edge ignore key: only present while "Choose the ignore key per edge" is on.
     const edgeIgnore = h('div', { class: 'sah-edge-ignore' },
       keyRow(t('ignoreModifier'), t('ignoreModifierHint'), () => z().ignoreModifier, v => setZ('ignoreModifier', v), bind),
-      conflictNote(() => z().ignoreModifier, bind));
+      conflictNote(() => z().ignoreModifier, bind),
+      releaseRow(() => z().ignoreModifier, () => z().ignoreReleaseMs, v => setZ('ignoreReleaseMs', v), bind));
     const lookSection = h('div', { class: 'sah-edge-look' },
       h('h4', { class: 'sah-subhead', text: t('edgeLook') }),
       h('small', { class: 'sah-hint sah-block', text: t('lookHint') }),
@@ -2635,7 +2729,8 @@
     // Ignore key: here for all edges – or, per edge, inside each edge card.
     const globalIgnore = h('div', { class: 'sah-ignore-global' },
       keyRow(t('ignoreModifier'), t('ignoreModifierHint'), () => settings.ignoreModifier, setKey('ignoreModifier'), bind),
-      conflictNote(() => settings.ignoreModifier, bind));
+      conflictNote(() => settings.ignoreModifier, bind),
+      releaseRow(() => settings.ignoreModifier, () => settings.ignoreReleaseMs, setKey('ignoreReleaseMs'), bind));
     bind(() => { globalIgnore.hidden = settings.ignorePerEdge; });
     // macOS only: the native window buttons.
     const macButtonsRow = h('div', { class: 'sah-mac-only' },

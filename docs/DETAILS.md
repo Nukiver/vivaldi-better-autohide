@@ -50,7 +50,18 @@ ignore the mouse: nothing opens, not even by clicking the edge. Hold it before y
 reach the edge. With *Choose the ignore key per edge*, each edge card gets its own
 key (e.g. only the right edge, where the scrollbar is). Only modifier keys work:
 while a web page has focus, the browser UI only learns from mouse movements whether
-they are held. If it's the same key as the instant-open key, ignoring wins.
+they are held.
+
+*Keep ignoring after release* (optional) keeps the zones ignoring the mouse for a
+while after you let go, then they work as usual again, even if the mouse rests at
+the edge. While a web page has focus, the release is only noticed with the next
+mouse movement, so the delay counts from then.
+
+When keys overlap, ignoring always wins: same key as the instant-open key (the
+settings warn, more strongly if toolbars open *only* with that key), both keys held,
+or the instant key during the release delay. Using the ignore key in a shortcut
+away from the edges (Ctrl+T, Shift+click …) starts no release delay. On Windows and
+Linux, Alt pressed on its own can also open Vivaldi's menu; Ctrl or Shift avoid that.
 
 **Do my settings sync between computers?**
 With *Sync these settings between devices with Vivaldi Sync* on (default), they

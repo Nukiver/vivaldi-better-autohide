@@ -374,7 +374,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.8' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.9' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 
@@ -1172,6 +1172,69 @@ async function freshPage() {
     assert(open === null && warn, `open=${open} warning=${warn}`);
     await sleep(300);
   });
+  await test('release delay: after letting go, the zones keep ignoring for a while, then work again (also when resting)', async () => {
+    await page.evaluate(() => window.BetterAutoHide.set({ ignoreModifier: 'shift', ignoreReleaseMs: 800 }));
+    await page.keyboard.down('Shift');
+    await page.mouse.move(1, 450, { steps: 3 });
+    await page.keyboard.up('Shift');
+    await page.mouse.move(2, 455);                                  // the next movement reveals the release
+    await sleep(600);
+    const during = { open: await attr('data-sah-left'), state: (await status()).edges.left.state };
+    await sleep(1000);                                              // 800 ms delay + 400 ms "Show after", mouse resting
+    const after = await attr('data-sah-left');
+    await page.mouse.move(800, 450);
+    assert(during.open === null && during.state !== 'armed' && after === 'open', JSON.stringify({ during, after }));
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-left'), null, { timeout: 3000 });
+    const ui = await page.evaluate(() => {
+      window.BetterAutoHide.openSettings();
+      const rows = [...document.querySelectorAll('.sah-dialog .sah-ignore-global .sah-ignore-release')].filter(r => !r.hidden).length;
+      document.querySelector('.sah-dialog .sah-close').click();
+      return rows;
+    });
+    assert(ui === 1, 'release-delay slider missing under the global key');
+    await page.evaluate(() => window.BetterAutoHide.set({ ignoreReleaseMs: 0 }));
+    await sleep(500);
+  });
+  await test('overlapping keys: both held, or the instant key during the release delay \u2192 ignoring wins', async () => {
+    await page.evaluate(() => window.BetterAutoHide.set({ ignoreModifier: 'shift', ignoreReleaseMs: 800, instantModifier: 'ctrl' }));
+    await page.keyboard.down('Shift'); await page.keyboard.down('Control');
+    await page.mouse.move(1, 450, { steps: 3 });
+    await sleep(500);
+    const both = await attr('data-sah-left');
+    await page.keyboard.up('Shift');                                // Ctrl still held, release delay running
+    await page.mouse.move(2, 455);
+    await sleep(300);
+    const delay = await attr('data-sah-left');
+    await page.keyboard.up('Control');
+    await page.mouse.move(800, 450, { steps: 2 });
+    assert(both === null && delay === null, `both=${both} during-delay=${delay}`);
+    await sleep(1000);
+  });
+  await test('overlapping keys: the ignore key in a shortcut away from the edges starts no release delay', async () => {
+    await page.mouse.move(800, 450);
+    await page.keyboard.down('Shift'); await page.mouse.move(810, 455); await page.keyboard.up('Shift');   // e.g. Shift+click in a page
+    await page.mouse.move(800, 450);
+    await page.mouse.move(1, 450, { steps: 2 });
+    await sleep(600);
+    const open = await attr('data-sah-left');
+    await page.mouse.move(800, 450);
+    assert(open === 'open', 'the edge was dead after using the key elsewhere');
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-left'), null, { timeout: 3000 });
+  });
+  await test('overlapping keys: warnings for the same key (stronger with "ONLY while held") and for Alt', async () => {
+    const r = await page.evaluate(() => {
+      const read = () => { window.BetterAutoHide.openSettings(); const g = document.querySelector('.sah-dialog .sah-ignore-global');
+        const c = g.querySelector('.sah-ignore-conflict'), a = g.querySelector('.sah-ignore-alt');
+        const out = { conflict: c.hidden ? '' : c.textContent, alt: !a.hidden }; document.querySelector('.sah-dialog .sah-close').click(); return out; };
+      window.BetterAutoHide.set({ instantModifier: 'shift' }); const same = read();
+      window.BetterAutoHide.set({ requireModifier: true }); const only = read();
+      window.BetterAutoHide.set({ requireModifier: false, instantModifier: 'none', ignoreModifier: 'alt' }); const alt = read();
+      window.BetterAutoHide.set({ ignoreModifier: 'shift' }); const none = read();
+      return { same, only, alt, none };
+    });
+    assert(r.same.conflict.includes('ignoring wins') && r.only.conflict.includes('at all') && r.alt.alt && !r.none.alt && !r.none.conflict, JSON.stringify(r));
+    await page.evaluate(() => window.BetterAutoHide.set({ ignoreReleaseMs: 0 }));
+  });
   await test('per edge: the key moves into the edge cards and applies to that edge only', async () => {
     const ui = await page.evaluate(() => {
       window.BetterAutoHide.openSettings();
@@ -1180,12 +1243,13 @@ async function freshPage() {
       cb.click();
       const r = { globalHidden: d.querySelector('.sah-ignore-global').hidden,
         cards: [...d.querySelectorAll('.sah-zone .sah-edge-ignore')].filter(n => !n.hidden).length,
-        copied: ['top', 'right', 'left', 'bottom'].every(e => window.BetterAutoHide.settings.zones[e].ignoreModifier === 'shift') };
+        copied: ['top', 'right', 'left', 'bottom'].every(e => window.BetterAutoHide.settings.zones[e].ignoreModifier === 'shift'),
+        releaseRows: [...d.querySelectorAll('.sah-zone .sah-edge-ignore .sah-ignore-release')].filter(n => !n.hidden).length };
       d.querySelector('.sah-zone[data-edge="right"] .sah-edge-ignore .sah-key[data-key="none"]').click();
       d.querySelector('.sah-close').click();
       return r;
     });
-    assert(ui.globalHidden && ui.cards === 4 && ui.copied, JSON.stringify(ui));
+    assert(ui.globalHidden && ui.cards === 4 && ui.copied && ui.releaseRows === 4, JSON.stringify(ui));
     await page.keyboard.down('Shift');
     await page.mouse.move(1, 450, { steps: 2 });
     await sleep(600);

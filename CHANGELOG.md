@@ -2,6 +2,17 @@
 
 Versions before 0.8.7.2 were development builds and were not released separately.
 
+## 0.8.9 – 2026-11-30
+
+- New: *Keep ignoring after release* for the ignore key (optional, global or per edge).
+  After you let go of the key, the trigger zones keep ignoring the mouse for this long, then
+  work as usual again, even if the mouse rests at the edge.
+- Overlapping keys are handled: ignoring wins over the instant-open key (same key, both
+  held, or instant key during the release delay). Using the ignore key in a shortcut away
+  from the edges starts no release delay. The settings warn when ignore and instant keys
+  are the same (more strongly if toolbars open *only* with that key), and that Alt alone can
+  open Vivaldi's menu on Windows/Linux.
+
 ## 0.8.8 – 2026-11-30
 
 - New: **Ignore key**. While you hold it, the trigger zones ignore the mouse (resting and
