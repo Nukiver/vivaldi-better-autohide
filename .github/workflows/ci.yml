@@ -12,10 +12,10 @@ jobs:
     name: Mod behaviour tests (headless Chromium)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 24
       - run: npm install
       - run: npx playwright install --with-deps chromium
       - run: npm run check
@@ -25,7 +25,7 @@ jobs:
     name: Installer (Linux, incl. apt hook)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: shellcheck -S error install/*.sh test/*.sh
       - run: sudo bash test/installer-test.sh
 
@@ -33,14 +33,14 @@ jobs:
     name: Installer (macOS, bash 3.2)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: /bin/bash test/installer-test.sh
 
   installer-windows:
     name: Installer (Windows PowerShell 5.1 + PowerShell 7)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Windows PowerShell 5.1 (what install.cmd uses)
         shell: powershell
         run: .\test\installer-test.ps1
