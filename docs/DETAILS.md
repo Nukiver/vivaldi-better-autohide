@@ -44,24 +44,25 @@ the edge with the shorter "Show after", or your own order under *Behaviour →
 Overlapping trigger zones*. The *Hand-over delay* (default 300 ms) keeps the next
 edge from opening instantly when you leave a toolbar at a corner.
 
-**I want to reach something at the edge without a toolbar popping up.**
-Pick an *Ignore key* under *Behaviour*. While you hold it, the trigger zones
-ignore the mouse: nothing opens, not even by clicking the edge. Hold it before you
-reach the edge. With *Choose the ignore key per edge*, each edge card gets its own
-key (e.g. only the right edge, where the scrollbar is). Only modifier keys work:
-while a web page has focus, the browser UI only learns from mouse movements whether
-they are held.
+**I want to click something behind a trigger zone (e.g. the page's scrollbar).**
+There are two ways; try which suits you better:
 
-*Keep ignoring after release* (optional) keeps the zones ignoring the mouse for a
-while after you let go, then they work as usual again, even if the mouse rests at
-the edge. While a web page has focus, the release is only noticed with the next
-mouse movement, so the delay counts from then.
+- **Click-through** (per edge): resting still opens the toolbar. The first click
+  or wheel step in the zone moves it out of the way for 4 seconds.
+- **Ignore key** (*Behaviour*, or per edge): while you hold it, the trigger zones
+  step out of the way. Clicks, dragging and scrolling reach what's behind them, and
+  nothing opens. If you're still dragging (e.g. the scrollbar) when you let go of
+  the key, the zones wait until you release the mouse button. When they come back,
+  a resting mouse opens nothing; move it to use the edge again. Optional: *Keep
+  ignoring after release* keeps them away a little longer (not after a quick
+  shortcut with the same key). Only Ctrl, Alt, Shift or Cmd work.
+
+In debug mode, a zone that lets the mouse through is shown in blue.
 
 When keys overlap, ignoring always wins: same key as the instant-open key (the
 settings warn, more strongly if toolbars open *only* with that key), both keys held,
-or the instant key during the release delay. Using the ignore key in a shortcut
-away from the edges (Ctrl+T, Shift+click …) starts no release delay. On Windows and
-Linux, Alt pressed on its own can also open Vivaldi's menu; Ctrl or Shift avoid that.
+or the instant key during the release delay. On Windows and Linux, Alt pressed on
+its own can also open Vivaldi's menu; Ctrl or Shift avoid that.
 
 **Do my settings sync between computers?**
 With *Sync these settings between devices with Vivaldi Sync* on (default), they

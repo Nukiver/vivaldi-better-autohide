@@ -374,7 +374,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.9' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.10' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 
@@ -1126,6 +1126,19 @@ async function freshPage() {
     await sleep(300);
   });
 
+  await test('macOS: a click into a web page (Vivaldi’s onWebviewClickCheck) re-hides the buttons at once', async () => {
+    await page.evaluate(() => { document.getElementById('browser').classList.replace('win', 'mac'); window.BetterAutoHide.rescan(); });
+    await sleep(1000);
+    await page.evaluate(() => { window.__rawSetCBP(1, 'heavyPadding'); window.__fireWebviewClick(true, 700, 500); });
+    const immediately = await lastButtons();
+    await page.evaluate(() => window.__fireWebviewClick(false, 700, 500));
+    await sleep(100);
+    const later = await lastButtons();
+    await page.evaluate(() => { document.getElementById('browser').classList.replace('mac', 'win'); window.BetterAutoHide.rescan(); });
+    await sleep(300);
+    assert(immediately === '1:hidden' && later === '1:hidden', `immediately=${immediately} later=${later}`);
+  });
+
   console.log('Ignore key (0.8.8)');
   await test('global ignore key: holding it, the trigger zones ignore the mouse (resting and clicking)', async () => {
     await page.evaluate(() => window.BetterAutoHide.set({ ignoreModifier: 'shift' }));
@@ -1172,18 +1185,55 @@ async function freshPage() {
     assert(open === null && warn, `open=${open} warning=${warn}`);
     await sleep(300);
   });
-  await test('release delay: after letting go, the zones keep ignoring for a while, then work again (also when resting)', async () => {
-    await page.evaluate(() => window.BetterAutoHide.set({ ignoreModifier: 'shift', ignoreReleaseMs: 800 }));
+  await test('ignore key held: the trigger zones step out of the way, clicks reach what is behind them', async () => {
+    await page.evaluate(() => { window.__pageDowns = 0; });
+    await page.keyboard.down('Shift');
+    await sleep(50);
+    const r = await page.evaluate(() => ({ hit: document.elementFromPoint(1597, 450).id, cls: document.querySelector('.sah-strip[data-edge="right"]').className }));
+    await page.mouse.click(1597, 450);                              // e.g. the page's scrollbar
+    const downs = await page.evaluate(() => window.__pageDowns);
+    await page.keyboard.up('Shift');
+    await sleep(50);
+    const back = await page.evaluate(() => document.elementFromPoint(1597, 450).className);
+    await page.mouse.move(800, 450, { steps: 2 });
+    assert(r.hit === 'page' && r.cls.includes('sah-ignored') && downs === 1 && back.includes('sah-strip'), JSON.stringify({ r, downs, back }));
+    await sleep(300);
+  });
+  await test('...dragging a scrollbar behind it: letting go of the key mid-drag keeps the zone away until the mouse button is up', async () => {
+    await page.evaluate(() => window.__fireKey(true, 16));         // Shift pressed while the page has focus (Vivaldi reports it)
+    await sleep(50);
+    await page.evaluate(() => window.__fireWebviewClick(true, 1597, 450));   // mouse down on the scrollbar …
+    await page.evaluate(() => window.__fireKey(false, 16));        // … key released while still dragging
+    await sleep(400);
+    const during = await page.evaluate(() => document.querySelector('.sah-strip[data-edge="right"]').classList.contains('sah-ignored'));
+    await page.evaluate(() => window.__fireWebviewClick(false, 1597, 600));  // mouse button up
+    await sleep(50);
+    const after = await page.evaluate(() => document.querySelector('.sah-strip[data-edge="right"]').classList.contains('sah-ignored'));
+    await page.evaluate(() => {                                    // the zone reappears under the resting mouse
+      const st = document.querySelector('.sah-strip[data-edge="right"]');
+      st.dispatchEvent(new PointerEvent('pointerenter', { clientX: 1597, clientY: 600 }));
+      st.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 1597, clientY: 600 }));
+    });
+    await sleep(700);
+    const opened = await attr('data-sah-right');
+    assert(during && !after && opened === null, JSON.stringify({ during, after, opened }));
+  });
+  await test('...release delay: the zones stay away a while after letting go, then return (a resting mouse opens nothing)', async () => {
+    await page.evaluate(() => window.BetterAutoHide.set({ ignoreReleaseMs: 800 }));
     await page.keyboard.down('Shift');
     await page.mouse.move(1, 450, { steps: 3 });
+    await sleep(450);                                               // held longer than a shortcut
     await page.keyboard.up('Shift');
-    await page.mouse.move(2, 455);                                  // the next movement reveals the release
+    await page.mouse.move(2, 455);
+    await sleep(500);
+    const during = { away: await page.evaluate(() => document.querySelector('.sah-strip[data-edge="left"]').classList.contains('sah-ignored')), open: await attr('data-sah-left') };
+    await sleep(900);
+    const back = { away: await page.evaluate(() => document.querySelector('.sah-strip[data-edge="left"]').classList.contains('sah-ignored')), open: await attr('data-sah-left') };
+    await page.mouse.move(3, 460);                                  // moving: the edge works again
     await sleep(600);
-    const during = { open: await attr('data-sah-left'), state: (await status()).edges.left.state };
-    await sleep(1000);                                              // 800 ms delay + 400 ms "Show after", mouse resting
-    const after = await attr('data-sah-left');
+    const moved = await attr('data-sah-left');
     await page.mouse.move(800, 450);
-    assert(during.open === null && during.state !== 'armed' && after === 'open', JSON.stringify({ during, after }));
+    assert(during.away && during.open === null && !back.away && back.open === null && moved === 'open', JSON.stringify({ during, back, moved }));
     await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-left'), null, { timeout: 3000 });
     const ui = await page.evaluate(() => {
       window.BetterAutoHide.openSettings();
@@ -1192,8 +1242,12 @@ async function freshPage() {
       return rows;
     });
     assert(ui === 1, 'release-delay slider missing under the global key');
-    await page.evaluate(() => window.BetterAutoHide.set({ ignoreReleaseMs: 0 }));
-    await sleep(500);
+  });
+  await test('...a quick shortcut with the key (reported by Vivaldi from the page) starts no release delay', async () => {
+    await page.evaluate(() => { window.__fireKey(true, 16); window.__fireKey(false, 16); });
+    await sleep(50);
+    const away = await page.evaluate(() => document.querySelector('.sah-strip[data-edge="left"]').classList.contains('sah-ignored'));
+    assert(!away, 'edges dead after a shortcut');
   });
   await test('overlapping keys: both held, or the instant key during the release delay \u2192 ignoring wins', async () => {
     await page.evaluate(() => window.BetterAutoHide.set({ ignoreModifier: 'shift', ignoreReleaseMs: 800, instantModifier: 'ctrl' }));

@@ -1,5 +1,5 @@
 /*!
- * Better Auto-Hide for Vivaldi  –  v0.8.9
+ * Better Auto-Hide for Vivaldi  –  v0.8.10
  * https://github.com/YOUR-GITHUB-USER/vivaldi-better-autohide
  * MIT License
  *
@@ -75,7 +75,7 @@
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.9';
+  const VERSION = '0.8.10';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
   const SYNC_KEY = 'smartAutoHide.sync.v1';            // copy in chrome.storage.sync (Vivaldi Sync)
   const SAVED_AT_KEY = 'smartAutoHide.savedAt.v1';     // when settings were last changed on THIS device
@@ -130,6 +130,8 @@
     FRAME_GRACE_MS: 500,           // normal window: pointer on the resize border – wait before closing
     FRAME_EDGE_HOLD_MS: 1500,      // normal window: bar opened from the resize border stays this long without events
     ENTRY_SLACK_PX: 8,             // entering the window this close to a trigger zone counts as touching the edge
+    IGNORE_HOLD_COUNTS_MS: 400,    // ignore key held this long → counts as used (release delay applies)
+    IGNORE_UNCONFIRMED_MS: 10000,  // without Vivaldi's key events: forget a held key nobody re-confirmed
     MAC_BUTTONS_REASSERT_MS: 2000, // macOS: say "hidden" again this often while the buttons should be hidden
     PASS_THROUGH_MS: 4000,         // click-through edges: how long the trigger zone steps aside after a click/wheel
     PANEL_NOTIFY_MS: 4000,         // a panel Vivaldi opened by itself stays visible this long
@@ -242,14 +244,14 @@
       requireModifier: 'Open toolbars ONLY while this key is held (no accidental opening at all)',
       requireModifierHint: 'Press the key first, then move to the edge. Clicking the edge and keyboard focus (e.g. Ctrl+L) still work.',
       ignoreModifier: 'Ignore key',
-      ignoreModifierHint: 'While you hold this key, the trigger zones ignore the mouse: nothing opens, not even by clicking the edge \u2013 handy to reach a scrollbar, the taskbar or another monitor. Hold it before you reach the edge. Toolbars that are already open behave as usual.',
+      ignoreModifierHint: 'While you hold this key, the trigger zones get out of the way: clicks, dragging and scrolling reach what\u2019s behind them (e.g. the page\u2019s scrollbar), and nothing opens. If you\u2019re still dragging (mouse button pressed) when you let go of the key, they wait until you release the button. Toolbars that are already open behave as usual.',
       ignorePerEdge: 'Choose the ignore key per edge',
       ignorePerEdgeHint: 'Off: one key for all edges. On: each edge card above gets its own ignore key.',
       ignoreConflict: 'Same key as the instant-open key: ignoring wins.',
       ignoreConflictRequire: 'Same key as the instant-open key, and toolbars open ONLY while that key is held: this edge can\u2019t be opened with the mouse at all.',
       ignoreAltNote: 'Note: pressing Alt on its own can also open Vivaldi\u2019s menu. Ctrl or Shift avoid that.',
       ignoreReleaseMs: 'Keep ignoring after release',
-      ignoreReleaseHint: 'After you let go of the key, the trigger zones keep ignoring the mouse this long, then work as usual again (0 = right away). Counted from when the mouse next moves, if a web page has focus.',
+      ignoreReleaseHint: 'After you let go of the key, the trigger zones stay out of the way this long (0 = right away). When they come back, a resting mouse opens nothing \u2013 move it to use the edge again. Not after a quick shortcut with the same key.',
       statusIgnore: 'ignore',
       statusShow: 'show', statusHide: 'hide', statusOff: 'Off', statusNoBar: 'No toolbar in this window',
       perEdgeActive: 'Each edge above now has its own \u201cAppearance\u201d section. Your global values are kept and come back when you turn this off.',
@@ -335,14 +337,14 @@
       requireModifier: 'Leisten NUR \u00f6ffnen, solange diese Taste gehalten wird (kein versehentliches \u00d6ffnen mehr)',
       requireModifierHint: 'Erst die Taste dr\u00fccken, dann zur Kante fahren. Klick auf den Rand und Tastaturfokus (z.\u00a0B. Strg+L) funktionieren weiterhin.',
       ignoreModifier: 'Ignorier-Taste',
-      ignoreModifierHint: 'Solange du diese Taste h\u00e4ltst, ignorieren die Ausl\u00f6sezonen die Maus: Nichts \u00f6ffnet sich, auch nicht per Klick auf den Rand \u2013 praktisch, um eine Scrollleiste, die Taskleiste oder einen anderen Monitor zu erreichen. Vor dem Erreichen der Kante dr\u00fccken. Bereits offene Leisten verhalten sich normal.',
+      ignoreModifierHint: 'Solange du diese Taste h\u00e4ltst, gehen die Ausl\u00f6sezonen aus dem Weg: Klicks, Ziehen und Scrollen erreichen, was dahinter liegt (z.\u00a0B. die Scrollleiste der Seite), und nichts \u00f6ffnet sich. Ziehst du beim Loslassen der Taste noch (Maustaste gedr\u00fcckt), warten sie, bis du die Maustaste losl\u00e4sst. Bereits offene Leisten verhalten sich normal.',
       ignorePerEdge: 'Ignorier-Taste pro Kante festlegen',
       ignorePerEdgeHint: 'Aus: eine Taste f\u00fcr alle Kanten. An: Jede Kanten-Karte oben bekommt ihre eigene Ignorier-Taste.',
       ignoreConflict: 'Gleiche Taste wie die Sofort-\u00d6ffnen-Taste: Ignorieren gewinnt.',
       ignoreConflictRequire: 'Gleiche Taste wie die Sofort-\u00d6ffnen-Taste, und Leisten \u00f6ffnen NUR mit dieser Taste: Diese Kante l\u00e4sst sich mit der Maus gar nicht mehr \u00f6ffnen.',
       ignoreAltNote: 'Hinweis: Alt allein gedr\u00fcckt kann auch Vivaldis Men\u00fc \u00f6ffnen. Strg oder Umschalt vermeiden das.',
       ignoreReleaseMs: 'Nach dem Loslassen weiter ignorieren',
-      ignoreReleaseHint: 'Nach dem Loslassen der Taste ignorieren die Ausl\u00f6sezonen die Maus noch so lange, danach funktionieren sie wieder normal (0 = sofort). Hat eine Webseite den Fokus, z\u00e4hlt es ab der n\u00e4chsten Mausbewegung.',
+      ignoreReleaseHint: 'Nach dem Loslassen der Taste bleiben die Ausl\u00f6sezonen noch so lange aus dem Weg (0 = sofort). Kommen sie zur\u00fcck, \u00f6ffnet eine ruhende Maus nichts \u2013 erst bewegen. Nicht nach einem kurzen Tastenk\u00fcrzel mit derselben Taste.',
       statusIgnore: 'ignorieren',
       statusShow: 'ein', statusHide: 'aus', statusOff: 'Aus', statusNoBar: 'In diesem Fenster keine Leiste',
       perEdgeActive: 'Jede Kante oben hat jetzt einen eigenen Abschnitt \u201eDarstellung\u201c. Deine globalen Werte bleiben erhalten und gelten wieder, wenn du das ausschaltest.',
@@ -463,8 +465,7 @@
     pointerAt: 0,         // last mouse activity there
     closedAt: 0,          // when this edge last closed (hand-over grace for the other edges)
     passTimer: 0,         // click-through: the strip has stepped aside until this timer fires
-    inStrip: false,       // mouse is over the trigger strip
-    ignoreTimer: 0,       // ignore key released: re-check when the release delay ends
+    ignoreAway: false,    // ignore key: the strip is out of the way (pointer-events: none)
   }]));
   const ZONES = EDGES.map(e => zones[e]);
 
@@ -560,26 +561,38 @@
    * Like that key, only modifier keys: while a page has focus, the browser UI
    * only learns from mouse events whether they are held.
    */
+  /*
+   * Ignore key: while it is held, the edge's trigger strip is taken out of the
+   * way (pointer-events: none), so clicks, drags and the wheel reach whatever is
+   * behind it – typically the page's scrollbar. It comes back when the key is
+   * released (+ the optional release delay), but not while a mouse button is
+   * still pressed in the page (dragging that scrollbar). Coming back under a
+   * resting mouse opens nothing: the mouse has to move first.
+   *
+   * Key state comes from mouse/keyboard events in the UI and – while a page has
+   * focus – from Vivaldi's tabsPrivate.onKeyboardChanged. Page clicks come from
+   * tabsPrivate.onWebviewClickCheck.
+   *
+   * Overlapping keys:
+   *  - ignore key = instant-open key → ignoring wins (the settings warn)
+   *  - both held, or the instant key during the release delay → ignoring wins
+   *  - the ignore key in a quick shortcut away from the edges → no release delay
+   */
   function ignoring(zone, e) {
-    const key = ignoreKeyOf(zone.edge);
-    if (key === 'none') return false;
     if (e) noteKeys(e);
-    if (keyState[key].held) { keyState[key].used = true; return true; }   // it really kept an edge shut
-    return ignoreLeft(zone) > 0;
+    const key = ignoreKeyOf(zone.edge);
+    if (key !== 'none' && keyState[key].held) keyState[key].used = true;   // it really kept an edge shut
+    return !!zone.ignoreAway || edgeShouldIgnore(zone);
   }
 
-  /**
-   * The mouse rests in the strip while the release delay runs out: no new event
-   * would arrive, so check again when it ends – then the edge works as usual.
-   */
-  function rearmAfterIgnore(zone) {
-    const left = ignoreLeft(zone);
-    if (left <= 0 || keyState[ignoreKeyOf(zone.edge)].held) return;
-    clearTimeout(zone.ignoreTimer);
-    zone.ignoreTimer = setTimeout(() => {
-      zone.ignoreTimer = 0;
-      if (zone.inStrip && zone.state === 'idle' && !ignoring(zone, null)) arm(zone, null);
-    }, left + 10);
+  /** Should this edge's trigger strip be out of the way right now? */
+  function edgeShouldIgnore(zone) {
+    const key = ignoreKeyOf(zone.edge);
+    if (key === 'none') return false;
+    if (keyHeldNow(key)) return true;
+    if (ignoreLeft(zone) > 0) return true;
+    // Still dragging in the page (e.g. the scrollbar) that was reached through the removed strip.
+    return !!(zone.ignoreAway && pageButtonDown());
   }
 
   /** Optional delay after releasing the ignore key: how long this edge keeps ignoring (ms). */
@@ -592,31 +605,127 @@
     return ignoreReleaseOf(zone.edge) - (Date.now() - keyState[key].releasedAt);
   }
 
+  let ignoreTimer = 0;
+  /** Take strips out of the way / bring them back. Re-checks itself while any strip is away. */
+  function updateIgnore(why) {
+    clearTimeout(ignoreTimer);
+    ignoreTimer = 0;
+    let anyAway = false;
+    for (const z of ZONES) {
+      if (!z.strip) continue;
+      const away = (z.state === 'idle' || z.state === 'armed') && edgeShouldIgnore(z);
+      if (away !== !!z.ignoreAway) {
+        z.ignoreAway = away;
+        z.strip.classList.toggle('sah-ignored', away);
+        if (away) {
+          if (z.state === 'armed') disarm(z);
+          log(z.edge, 'trigger zone out of the way (ignore key)', why || '');
+        } else {
+          z.requireMove = true;   // back under a resting mouse → nothing happens until it moves
+          log(z.edge, 'trigger zone back', why || '');
+        }
+      }
+      anyAway = anyAway || away;
+    }
+    if (anyAway) {
+      let next = 500;
+      for (const z of ZONES) { const left = z.ignoreAway ? ignoreLeft(z) : 0; if (left > 0) next = Math.min(next, left + 10); }
+      ignoreTimer = setTimeout(() => updateIgnore('re-check'), next);
+    }
+  }
+
   /*
-   * Which modifier keys are held, as last seen in a mouse or key event. While a
-   * page has focus we only learn of a release with the next mouse movement, so
-   * "released at" is when we NOTICED it – the release delay never ends early.
-   *
-   * Overlapping keys, all decided here or in arm():
-   *  - ignore key = instant-open key → ignoring wins (the settings warn)
-   *  - both held, or the instant key during the release delay → ignoring wins
-   *  - ignore key used in a shortcut away from the edges → no release delay
+   * Modifier keys as last seen. A press counts as "used" (→ release delay) if it
+   * kept an edge shut, the page was clicked near such an edge, or it was held
+   * longer than a shortcut takes.
    */
   const keyState = {};
-  for (const k of MODIFIERS) keyState[k] = { held: false, used: false, releasedAt: 0 };
+  for (const k of MODIFIERS) keyState[k] = { held: false, used: false, pressedAt: 0, releasedAt: 0, confirmedAt: 0, source: '' };
+  let keyboardApiSeen = false;   // Vivaldi reports key changes from pages → releases are seen reliably
+
+  function setKeyHeld(k, held, source) {
+    const st = keyState[k];
+    const now = Date.now();
+    st.confirmedAt = now;
+    st.source = source;
+    if (st.held === held) return false;
+    if (held) {
+      st.used = false;
+      st.pressedAt = now;
+    } else {
+      if (st.used || now - st.pressedAt >= TIMING.IGNORE_HOLD_COUNTS_MS) st.releasedAt = now;
+      st.used = false;
+    }
+    st.held = held;
+    return true;
+  }
+
+  /** Held – unless only a mouse event in the UI ever said so and that was long ago (no way to see the release). */
+  function keyHeldNow(k) {
+    const st = keyState[k];
+    if (!st.held) return false;
+    if (keyboardApiSeen || st.source !== 'mouse' || Date.now() - st.confirmedAt < TIMING.IGNORE_UNCONFIRMED_MS) return true;
+    setKeyHeld(k, false, 'timeout');
+    return false;
+  }
+
   function noteKeys(e) {
     if (!e || typeof e.shiftKey !== 'boolean') return;
-    const now = Date.now();
-    for (const k of ['ctrl', 'alt', 'shift', 'meta']) {
-      const held = keyHeld(k, e);
-      if (keyState[k].held && !held) {
-        // The release delay only follows a press that actually kept an edge shut – not
-        // the same key used in a shortcut (Ctrl+T, Shift+click …) somewhere else.
-        if (keyState[k].used) keyState[k].releasedAt = now;
-        keyState[k].used = false;
+    const source = String(e.type || '').startsWith('key') ? 'keyboard' : 'mouse';
+    let changed = false;
+    for (const k of ['ctrl', 'alt', 'shift', 'meta']) changed = setKeyHeld(k, keyHeld(k, e), source) || changed;
+    // The mouse near an edge that is being ignored → the key is really in use.
+    if (source === 'mouse' && e.clientX != null) {
+      for (const z of ZONES) {
+        const key = ignoreKeyOf(z.edge);
+        if (key !== 'none' && keyState[key].held && edgeDistance(z.edge, e) <= armReach(z)) keyState[key].used = true;
       }
-      keyState[k].held = held;
     }
+    if (changed) updateIgnore(`${source}: keys changed`);
+  }
+
+  /* Mouse buttons inside the web page (Vivaldi's onWebviewClickCheck). */
+  const pageMouse = { down: false, at: 0 };
+  function pageButtonDown() { return pageMouse.down && Date.now() - pageMouse.at < TIMING.DRAG_HOLD_MS; }
+
+  function onPageClick(down, x, y) {
+    pageMouse.down = down;
+    pageMouse.at = Date.now();
+    if (down && x != null && y != null) {
+      // Clicked near an edge whose strip is out of the way (its scrollbar …) → the ignore key is in use.
+      const offset = (document.querySelector('.webpageview.active webview, webview') || document.body).getBoundingClientRect();
+      for (const z of ZONES) {
+        if (!z.ignoreAway) continue;
+        const reach = settings.zones[z.edge].triggerSize + 24;
+        const near = [[x, y], [x + offset.left, y + offset.top]].some(([cx, cy]) => edgeDistance(z.edge, { clientX: cx, clientY: cy }) <= reach);
+        if (near) keyState[ignoreKeyOf(z.edge)].used = true;
+      }
+    }
+    if (!down) updateIgnore('mouse button released in the page');
+    reassertMacButtonsSoon(down ? 'page click' : 'page click released');
+  }
+
+  const KEYCODE_MODIFIER = { 16: 'shift', 17: 'ctrl', 18: 'alt', 91: 'meta', 92: 'meta', 93: 'meta', 224: 'meta' };
+
+  /** Vivaldi's own events for what happens inside web pages (absent in tests / other builds → ignored). */
+  function wireVivaldiEvents() {
+    let tp = null;
+    try { tp = window.vivaldi && window.vivaldi.tabsPrivate; } catch (_) { /* no API */ }
+    if (!tp) return;
+    const mine = id => id == null || windowId() === null || String(id) === String(windowId());
+    try {
+      if (tp.onWebviewClickCheck) tp.onWebviewClickCheck.addListener((wid, down, button, x, y) => { if (mine(wid)) onPageClick(!!down, x, y); });
+    } catch (err) { log('onWebviewClickCheck unavailable', String(err)); }
+    try {
+      if (tp.onKeyboardChanged) {
+        tp.onKeyboardChanged.addListener((wid, down, modifiers, code) => {
+          const k = KEYCODE_MODIFIER[code];
+          if (!mine(wid) || !k) return;
+          keyboardApiSeen = true;
+          if (setKeyHeld(k, !!down, 'vivaldi')) updateIgnore(`${k} ${down ? 'pressed' : 'released'} (page)`);
+        });
+      }
+    } catch (err) { log('onKeyboardChanged unavailable', String(err)); }
   }
 
   /** "250", "250ms", "1.5s", "1,5 s", "17 sek", "2min" → milliseconds (or null if invalid). */
@@ -1593,18 +1702,14 @@
     const clickThrough = () => settings.zones[zone.edge].clickThrough;
     // Click-through edges ignore the mouse while a button is held (dragging a scrollbar thumb, selecting text).
     const ignore = e => clickThrough() && e.buttons;
-    s.addEventListener('pointerenter', e => { zone.inStrip = true; if (!zone.requireMove && !ignore(e)) arm(zone, e); });
+    s.addEventListener('pointerenter', e => { if (!zone.requireMove && !ignore(e)) arm(zone, e); });
     s.addEventListener('pointermove', e => {
       if (zone.requireMove) {
         if (!e.movementX && !e.movementY) return;   // synthetic move after a layout change
         zone.requireMove = false;
       }
       if (ignore(e)) return;
-      if (ignoring(zone, e)) {
-        if (zone.state === 'armed') { disarm(zone); log(zone.edge, 'ignore key held'); }
-        rearmAfterIgnore(zone);
-        return;
-      }
+      if (ignoring(zone, e)) { if (zone.state === 'armed') { disarm(zone); log(zone.edge, 'ignore key held'); } return; }
       if (zone.state === 'idle') arm(zone, e);
       else if (zone.state === 'armed' && modifierHeld(e)) openZone(zone, 'modifier');
     });
@@ -1612,7 +1717,6 @@
       // Leaving the document over the window border is handled centrally (onEdgeExit):
       // at the top of a maximized window that means "pressed against the edge", not "gone".
       if (!e.relatedTarget) return;
-      zone.inStrip = false;
       disarm(zone);
     });
     s.addEventListener('pointerdown', e => {
@@ -1725,6 +1829,7 @@
       setStyle(z.strip, vertical ? 'bottom' : 'right', end ? `${end}px` : '');
       z.strip.classList.toggle('sah-clipped', !!(start || end));
     }
+    updateIgnore('layout');
   }
 
   /*
@@ -1843,7 +1948,9 @@
 
   function reassertMacButtonsSoon(why) {
     if (PLATFORM !== 'mac' || macButtons.applied !== 'hidden') return;
-    for (const ms of [30, 250, 800]) setTimeout(() => reassertMacButtons(why), ms);
+    reassertMacButtons(why);
+    requestAnimationFrame(() => reassertMacButtons(why));
+    for (const ms of [40, 120, 300, 800]) setTimeout(() => reassertMacButtons(why), ms);
   }
 
   /** Show the top toolbar for a few seconds (preview of the window-button position). */
@@ -1874,7 +1981,7 @@
   function arm(zone, e) {
     if (!canUse(zone) || Date.now() < zone.suppressUntil) return;
     if (zone.state === 'open') return;
-    if (ignoring(zone, e)) { if (zone.state === 'armed') disarm(zone); rearmAfterIgnore(zone); return; }
+    if (ignoring(zone, e)) { if (zone.state === 'armed') disarm(zone); return; }
     if (zone.state === 'closing') { openZone(zone, 're-entered'); return; }
     // "Only while the key is held": without the key nothing happens (window-frame events carry no key info).
     if (settings.requireModifier && settings.instantModifier !== 'none' && !(e && modifierHeld(e))) return;
@@ -2255,6 +2362,7 @@
     // Mouse is back in the UI after a menu closed / button released → release holds.
     document.addEventListener('pointermove', e => {
       noteKeys(e);   // ignore key: notice its release anywhere in the UI
+      if (!e.buttons && pageMouse.down && e.target && e.target.tagName !== 'WEBVIEW') { pageMouse.down = false; updateIgnore('mouse back in the UI'); }
       const now = Date.now();
       if (e.movementX || e.movementY) {          // real movement (not a synthetic layout-change event)
         lastUiPointerAt = now;
@@ -2354,6 +2462,7 @@
     window.addEventListener('focus', () => reassertMacButtonsSoon('window focused'));
     window.addEventListener('blur', () => reassertMacButtonsSoon('window lost focus'));
     setInterval(() => reassertMacButtons('periodic'), TIMING.MAC_BUTTONS_REASSERT_MS);
+    wireVivaldiEvents();
 
     document.addEventListener('focusin', e => {
       focusAt = Date.now();
@@ -2387,6 +2496,7 @@
 
     // Ignore key pressed while a zone is already counting down (only seen while the UI has focus).
     document.addEventListener('keydown', e => {
+      noteKeys(e);   // ignore key pressed while the UI has focus → zones out of the way at once
       for (const z of ZONES) if (z.state === 'armed' && ignoring(z, e)) { disarm(z); log(z.edge, 'ignore key pressed'); }
     }, capture);
     document.addEventListener('keyup', noteKeys, capture);

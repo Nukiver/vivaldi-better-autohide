@@ -45,7 +45,15 @@
     window.__controlButtons = [];
     // __rawSetCBP: the unwrapped function – lets a test show the buttons "behind the mod's back".
     window.__rawSetCBP = function (id, position) { window.__controlButtons.push(id + ':' + position); };
-    window.vivaldi = { windowPrivate: { setControlButtonsPosition: window.__rawSetCBP } };
+    // tabsPrivate: what Vivaldi reports from inside web pages (clicks, keys). Tests fire them by hand.
+    const evt = () => { const l = []; return { addListener: f => l.push(f), fire: (...a) => l.forEach(f => f(...a)) }; };
+    const onWebviewClickCheck = evt(), onKeyboardChanged = evt();
+    window.__fireWebviewClick = (down, x, y) => onWebviewClickCheck.fire(window.vivaldiWindowId, down, 0, x, y);
+    window.__fireKey = (down, keyCode) => onKeyboardChanged.fire(window.vivaldiWindowId, down, 0, keyCode, false, false);
+    window.vivaldi = {
+      windowPrivate: { setControlButtonsPosition: window.__rawSetCBP },
+      tabsPrivate: { onWebviewClickCheck, onKeyboardChanged },
+    };
   </script>
 </head>
 <body>

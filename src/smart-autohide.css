@@ -126,12 +126,16 @@ html:not([data-sah-active]) .sah-strip { display: none; }
 
 /* Click-through edge after a click / wheel step: the page underneath gets the mouse for a moment. */
 .sah-strip.sah-passthrough { pointer-events: none; }
+/* Ignore key held: the zone is out of the way until the key (and a dragging mouse button) is released. */
+.sah-strip.sah-ignored { pointer-events: none; }
 
 /* Debug mode: show what is going on. */
 html[data-sah-debug] .sah-strip           { background: rgba(214, 51, 108, 0.45); }
 html[data-sah-debug] .sah-strip.sah-armed { background: rgba(250, 176, 5, 0.85); }
 html[data-sah-debug] .sah-strip.sah-open  { background: rgba(64, 192, 87, 0.7); }
-html[data-sah-debug] .sah-strip.sah-passthrough { background: rgba(51, 154, 240, 0.6); }
+/* Debug: a zone that lets the mouse through (click-through after a click, or ignore key) is blue. */
+html[data-sah-debug] .sah-strip.sah-passthrough,
+html[data-sah-debug] .sah-strip.sah-ignored { background: rgba(51, 154, 240, 0.6); }
 html[data-sah-debug][data-sah-active] [data-sah-zone] { outline: 1px dashed rgba(214, 51, 108, 0.9); outline-offset: -1px; }
 
 /* ── Settings UI (inline in Vivaldi's settings and as dialog) ─────────── */

@@ -2,6 +2,17 @@
 
 Versions before 0.8.7.2 were development builds and were not released separately.
 
+## 0.8.10 – 2026-12-01
+
+- Changed: the **ignore key** now moves the trigger zones out of the way while held, so
+  clicks, dragging and scrolling reach what's behind them (e.g. the page's scrollbar). If
+  you let go of the key while still dragging, the zones wait until the mouse button is
+  released. When they come back, a resting mouse opens nothing until it moves. Debug mode
+  shows such a zone in blue, like click-through. Key presses and releases inside web pages
+  now come from Vivaldi's own key events, so releases are noticed right away.
+- Fix (macOS): the window buttons reappeared for up to 2 s after every click into a page.
+  The mod now reacts to Vivaldi's page-click event and hides them again immediately.
+
 ## 0.8.9 – 2026-11-30
 
 - New: *Keep ignoring after release* for the ignore key (optional, global or per edge).
