@@ -374,7 +374,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.11' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.12' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 
@@ -1572,6 +1572,116 @@ async function freshPage() {
     await sleep(400);
     const back = await page.evaluate(() => { const v = document.getElementById('tabpop').getBoundingClientRect().top; document.getElementById('tabpop').remove(); document.getElementById('barmenu').remove(); return v; });
     assert(closedTop < 5 && r.pop >= r.tileBottom && !r.menuPushed && back < 5, JSON.stringify({ closedTop, ...r, back }));
+  });
+
+  console.log('Popups next to the bars, Downloads popup (0.8.12)');
+  // Like Vivaldi 8.3: popups are children of #browser (not of the bar), far BELOW our tiles (z-index 10).
+  const addPopup = css => page.evaluate(c => {
+    const pop = document.createElement('div'); pop.id = 'pop'; pop.className = 'button-popup'; pop.setAttribute('role', 'dialog');
+    pop.style.cssText = 'position:absolute;z-index:10;width:380px;height:250px;background:#222;' + c;
+    document.getElementById('browser').append(pop);
+  }, css);
+  const away = async () => { await page.mouse.move(800, 300, { steps: 3 }); await sleep(900); };
+  await test('a popup under the left bar (Ctrl+Shift+A) moves next to it, stays under the mouse, then goes back', async () => {
+    await away();
+    await addPopup('left:3px;bottom:42px');
+    await sleep(100);
+    const before = (await rect('#pop')).x;
+    await page.mouse.move(1, 300); await sleep(900);
+    const pushed = (await rect('#pop')).x, tile = (await rect('.sah-tile[data-sah-tile="left"]')).r;
+    await page.mouse.move(tile + 200, 750, { steps: 4 }); await sleep(1000);
+    const hovered = { x: (await rect('#pop')).x, bar: await attr('data-sah-left') };
+    await away();
+    const back = (await rect('#pop')).x;
+    await page.evaluate(() => document.getElementById('pop').remove());
+    assert(before === 3 && pushed >= tile && pushed < tile + 20 && hovered.x === pushed && hovered.bar === null && back === 3,
+      JSON.stringify({ before, pushed, tile, hovered, back }));
+  });
+  await test('popups under the right and the bottom bar move next to them; one placed beside its button stays', async () => {
+    await addPopup('right:3px;top:300px');
+    await page.mouse.move(1599, 200); await sleep(1000);
+    const right = (await rect('#pop')).r, tile = (await rect('.sah-tile[data-sah-tile="right"]')).x;
+    await page.evaluate(x => { const p = document.getElementById('pop'); p.style.right = (innerWidth - x - 2) + 'px'; }, tile);
+    await sleep(500);
+    const beside = await page.evaluate(() => document.getElementById('pop').hasAttribute('data-sah-push'));
+    await away();
+    await page.evaluate(() => { const f = document.getElementById('footer'); f.textContent = 'status'; f.style.cssText = 'height:30px;flex:none'; const p = document.getElementById('pop'); p.style.right = '600px'; p.style.top = ''; p.style.bottom = '3px'; window.BetterAutoHide.rescan(); });
+    await sleep(500);
+    await page.mouse.move(300, 899); await sleep(1000);
+    const bottom = (await rect('#pop')).b, bar = (await rect('.sah-tile[data-sah-tile="bottom"]')).y;
+    await away();
+    await page.evaluate(() => { document.getElementById('pop').remove(); const f = document.getElementById('footer'); f.textContent = ''; f.style.cssText = ''; window.BetterAutoHide.rescan(); });
+    await sleep(400);
+    assert(right <= tile && right > tile - 20 && !beside && bottom <= bar && bottom > bar - 20, JSON.stringify({ right, tile, beside, bottom, bar }));
+  });
+  await test('a popup that is still sliding is not measured wrongly (slow animation)', async () => {
+    const old = (await settings()).look.animationMs;
+    await page.evaluate(() => window.BetterAutoHide.set({ look: { animationMs: 1200 } }));
+    await addPopup('left:3px;bottom:42px');
+    await page.mouse.move(1, 300);
+    await page.waitForFunction(() => document.getElementById('pop').hasAttribute('data-sah-push'), null, { timeout: 3000 });
+    const goal = () => page.evaluate(() => document.getElementById('pop').style.getPropertyValue('--sah-push-x'));
+    const seen = [];
+    for (let i = 0; i < 6; i++) { seen.push(await goal()); await sleep(130); }   // re-checked every 250 ms meanwhile
+    await sleep(1000); seen.push(await goal());
+    await away(); await sleep(400);
+    await page.evaluate(ms => { document.getElementById('pop').remove(); window.BetterAutoHide.set({ look: { animationMs: ms } }); }, old);
+    await sleep(200);
+    assert(new Set(seen).size === 1 && (await settings()).look.opacity === 80, seen.join());
+  });
+  // Vivaldi's Downloads popup: closes on Escape and hands the focus back to where it was (here: the address field).
+  const addDownloadsPopup = () => page.evaluate(() => {
+    if (!document.getElementById('dl-own')) {
+      const b = document.createElement('button'); b.id = 'dl-own'; b.dataset.name = 'DownloadButton'; b.title = 'Downloads';
+      document.getElementById('switch').append(b);
+    }
+    const pop = document.createElement('div'); pop.id = 'dlpop'; pop.className = 'download-popout button-popup button-popup-pos-left'; pop.setAttribute('role', 'dialog');
+    pop.style.cssText = 'position:absolute;z-index:10;right:275px;bottom:3px;width:360px;height:500px;background:#333';
+    pop.innerHTML = '<input id="dlsearch" type="text">';
+    pop.addEventListener('keydown', e => { if (e.keyCode === 27) { e.stopPropagation(); setTimeout(() => { pop.remove(); document.getElementById('url').focus(); }, 10); } });
+    document.getElementById('browser').append(pop);
+    document.getElementById('dlsearch').focus();
+  });
+  const dlState = async () => ({ bar: await attr('data-sah-right'), popup: await page.evaluate(() => !!document.getElementById('dlpop')), top: await attr('data-sah-top') });
+  const same = (a, bar, popup) => a.bar === bar && a.popup === popup && a.top === null;
+  await test('Downloads popup: the mouse on it keeps the bar open; leaving it closes both, the top bar stays shut', async () => {
+    await page.evaluate(() => window.__dlStart(20));
+    await addDownloadsPopup();
+    await page.mouse.move(1150, 700, { steps: 4 });                 // straight onto the popup, never on the bar
+    await sleep(1200);
+    const onPopup = await dlState();
+    await page.mouse.move(1450, 700, { steps: 4 }); await sleep(300);  // onto the bar, …
+    await page.mouse.move(800, 300); await sleep(100);                 // … the page (from now on the download no longer holds the bar) …
+    await page.mouse.move(1150, 700, { steps: 4 }); await sleep(1500); // … and back onto the popup in time
+    const stillOn = await dlState();
+    await page.mouse.move(800, 300, { steps: 4 }); await sleep(1000);
+    const left = await dlState();
+    await page.evaluate(() => { window.__dlEnd(20); document.activeElement.blur(); });
+    await sleep(4000);
+    assert(same(onPopup, 'open', true) && same(stillOn, 'open', true) && same(left, null, false), JSON.stringify({ onPopup, stillOn, left }));
+  });
+  await test('Downloads popup: goes with the bar when the download has finished; typing in it keeps both', async () => {
+    await page.evaluate(() => window.BetterAutoHide.set({ dlHideAfterMs: 500 }));
+    await page.evaluate(() => window.__dlStart(21));
+    await addDownloadsPopup();
+    await sleep(300);
+    await page.keyboard.type('abc');
+    await page.evaluate(() => window.__dlEnd(21));
+    await sleep(1800);
+    const typing = await dlState();
+    await page.evaluate(() => document.activeElement.blur()); await sleep(1000);
+    const done = await dlState();
+    await page.evaluate(() => { window.BetterAutoHide.set({ dlHideAfterMs: 3000 }); document.activeElement.blur(); });
+    assert(same(typing, 'open', true) && same(done, null, false), JSON.stringify({ typing, done }));
+  });
+  await test('Downloads popup: Vivaldi\u2019s own Downloads button decides the edge, not another "download" button', async () => {
+    await page.evaluate(() => { const b = document.createElement('button'); b.id = 'dl-ext'; b.title = 'Video Downloader'; document.querySelector('.mainbar').append(b); });
+    await page.evaluate(() => window.__dlStart(22));
+    await sleep(200);
+    const r = await dlState();
+    await page.evaluate(() => { window.__dlEnd(22); for (const id of ['dl-ext', 'dl-own']) document.getElementById(id).remove(); });
+    await sleep(4000);
+    assert(r.bar === 'open' && r.top === null, JSON.stringify(r));
   });
 
   console.log('Multiple windows (0.3.0)');

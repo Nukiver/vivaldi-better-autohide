@@ -96,9 +96,9 @@ html[data-sah-right="open"]  .sah-tile[data-sah-tile="right"] { pointer-events: 
 html[data-sah-active][data-sah-measuring] :is([data-sah-zone], .sah-tile) { transform: none !important; }
 html[data-sah-notransition] :is([data-sah-zone], .sah-tile) { transition: none !important; }
 
-/* A popup at the top of the window (anchored to the hidden top bar, e.g. the Tab Button)
-   moves below the floating top bar while that is open. */
-[data-sah-push] { translate: 0 var(--sah-push-y, 0px) !important; transition: translate var(--sah-anim) ease-out; }
+/* A popup at the window edge (anchored to a hidden bar, e.g. the Tab Button) moves next to
+   the floating bar while that is open. */
+[data-sah-push] { translate: var(--sah-push-x, 0px) var(--sah-push-y, 0px) !important; transition: translate var(--sah-anim) ease-out; }
 
 /* ── Trigger strips ───────────────────────────────────────────────────── */
 

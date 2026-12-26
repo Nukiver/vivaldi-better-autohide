@@ -76,7 +76,9 @@ Automatically*). In *Downloads* (mod settings):
 - *Show it briefly when a download finished* (on): if you dismissed it meanwhile.
 
 Moving the mouse onto that edge and away, or clicking into the page, ends this
-early; the bar then behaves normally. The section only shows up if Vivaldi gives
+early; the bar then behaves normally. If you use Vivaldi's Downloads button, its popup
+belongs to the bar: with the mouse on the popup the bar stays open, and when the bar
+hides, the popup closes too. The section only shows up if Vivaldi gives
 the mod its downloads interface.
 
 **Two Vivaldi windows side by side: a bar stays open when I move to the other window.**
@@ -84,9 +86,9 @@ Fixed in 0.8.11. The window the mouse moves into now tells the other one, which
 closes its bar right away. On macOS, moving from a bar into the page or another
 window also no longer counts as "still on the bar".
 
-**A popup at the top (e.g. Ctrl+Shift+A / the Tab Button) is covered by the open top bar.**
-Popups that start at the top edge of the window move below the floating top bar
-while it is open. If one doesn't: run `BetterAutoHide.snapshot(5)` in the UI
+**A popup (e.g. Ctrl+Shift+A / the Tab Button) is covered by an open bar.**
+Popups at the window edge move next to the floating bar while it is open, and back
+when it closes (not while the mouse is on them). If one doesn't: run `BetterAutoHide.snapshot(5)` in the UI
 console, open the popup within 5 seconds, then `copy(window.__betterAutoHideSnapshot)`
 and attach the result to an issue.
 
@@ -232,7 +234,7 @@ tools/diagnose.js        diagnostics snippet for bug reports
 ```bash
 npm install
 npx playwright install chromium     # or: set CHROME_PATH to an installed Chrome
-npm test                            # mod behaviour, ~95 tests in headless Chromium
+npm test                            # mod behaviour, ~125 tests in headless Chromium
 bash test/installer-test.sh         # Linux/macOS installer
 powershell -File test\installer-test.ps1   # Windows installer
 ```

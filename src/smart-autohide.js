@@ -1,5 +1,5 @@
 /*!
- * Better Auto-Hide for Vivaldi  –  v0.8.11
+ * Better Auto-Hide for Vivaldi  –  v0.8.12
  * https://github.com/Nukiver/vivaldi-better-autohide
  * MIT License
  *
@@ -75,7 +75,7 @@
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.11';
+  const VERSION = '0.8.12';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
   const SYNC_KEY = 'smartAutoHide.sync.v1';            // copy in chrome.storage.sync (Vivaldi Sync)
   const SAVED_AT_KEY = 'smartAutoHide.savedAt.v1';     // when settings were last changed on THIS device
@@ -134,9 +134,10 @@
     IGNORE_UNCONFIRMED_MS: 10000,  // without Vivaldi's key events: forget a held key nobody re-confirmed
     MAC_BUTTONS_REASSERT_MS: 2000, // macOS: say "hidden" again this often while the buttons should be hidden
     PASS_THROUGH_MS: 4000,         // click-through edges: how long the trigger zone steps aside after a click/wheel
-    PANEL_NOTIFY_MS: 4000,
+    PANEL_NOTIFY_MS: 4000,         // a panel Vivaldi opened by itself stays visible this long
+    POPUP_FOCUS_BACK_MS: 300,      // focus arriving this soon after we closed the Downloads popup = Vivaldi handing it back
     DL_KEEP_MAX_MS: 30 * 60 * 1000, // "keep shown while downloading": at most this long
-    WINDOW_PING_MS: 300,           // other Vivaldi windows: tell them at most this often that the mouse is here         // a panel Vivaldi opened by itself stays visible this long
+    WINDOW_PING_MS: 300,           // other Vivaldi windows: tell them at most this often that the mouse is here
     TRACE_SIZE: 200,               // entries kept for BetterAutoHide.report()
   };
 
@@ -534,6 +535,16 @@
     if (el.classList.contains('sah-tile')) return zones[el.getAttribute('data-sah-tile')] || null; // gaps between the bars of a tile
     const bar = el.closest('[data-sah-zone]');
     return bar ? zones[bar.getAttribute('data-sah-zone')] : null;
+  }
+
+  /** For the mouse, the Downloads popup is part of the (shown) bar its button sits on. */
+  function pointerZoneOf(node) {
+    const zone = zoneOf(node);
+    if (zone) return zone;
+    const el = node && (node.nodeType === 1 ? node : node.parentElement);
+    if (!el || !el.closest || !el.closest(DOWNLOADS_POPUP)) return null;
+    const owner = downloadsZone();
+    return owner && owner.state !== 'idle' ? owner : null;
   }
 
   /** The appearance that applies to an edge (global unless "per edge" is on). */
@@ -2004,7 +2015,7 @@
     zone.strip?.classList.toggle('sah-open', open); // debug colours: armed = yellow, open = green
     layoutStrips();
     syncMacButtons();
-    if (zone.edge === 'top') queuePushOverlays();
+    queuePushOverlays();
   }
 
   function clearTimer(zone) {
@@ -2119,7 +2130,7 @@
     }
     clearTimer(zone);
     const wasOpen = zone.state === 'open' || zone.state === 'closing';
-    if (wasOpen) dismissDownloads(zone, why);
+    if (wasOpen) { dismissDownloads(zone, why); closeDownloadsPopup(zone); }
     zone.state = 'idle';
     zone.holdUntil = 0;
     zone.holdReason = '';
@@ -2153,7 +2164,9 @@
 
   function isHovered(zone) {
     // While open, the strip covers the gap between window edge and floating tile → counts as the bar.
-    return zone.els.some(el => el.isConnected && el.matches(':hover')) || !!(zone.strip && zone.strip.matches(':hover'));
+    if (zone.els.some(el => el.isConnected && el.matches(':hover')) || !!(zone.strip && zone.strip.matches(':hover'))) return true;
+    const popup = downloadsPopupOf(zone);
+    return !!popup && popup.matches(':hover');
   }
 
   /**
@@ -2165,6 +2178,9 @@
   function isTyping(zone) {
     if (!settings.keepOpenWhileTyping) return false;
     const a = document.activeElement;
+    // Vivaldi puts the focus into the Downloads popup by itself, so there only a real key press counts.
+    const popup = downloadsPopupOf(zone);
+    if (popup && popup.contains(a)) return isTextEntry(a) && lastKeyAt > focusAt && Date.now() - lastKeyAt < TIMING.TYPING_IDLE_MS;
     if (!a || !zone.els.some(el => el.contains(a))) return false;
     if (a.tagName === 'WEBVIEW') return true;
     if (!isTextEntry(a)) return false;
@@ -2238,7 +2254,7 @@
       }
     }
     // Popups can be added anywhere in the document (not only where we observe mutations).
-    if (zones.top && (zones.top.state === 'open' || zones.top.state === 'closing')) pushOverlays();
+    if (shownZone()) pushOverlays();
     if (!busy) { clearInterval(watchdog); watchdog = 0; }
   }
 
@@ -2425,10 +2441,14 @@
    */
   const dl = { api: null, active: new Set(), dismissed: false };
   const DOWNLOAD_CONTROL = '[name*="download" i], [title*="download" i], [aria-label*="download" i]';
+  const DOWNLOAD_BUTTON = '[data-name="DownloadButton"]';   // Vivaldi's own Downloads button (seen in 8.3) …
+  const DOWNLOADS_POPUP = '.download-popout';               // … and the popup it opens, a child of #browser, not of the bar
 
   /** The edge where downloads show: a toolbar with a Downloads button outside the panel, else the panel's edge. */
   function downloadsZone() {
     const usable = ZONES.filter(z => canUse(z) && z.els.length);
+    const own = usable.find(z => z.els.some(el => el.querySelector && el.querySelector(DOWNLOAD_BUTTON)));
+    if (own) return own;
     const panelZone = usable.find(z => z.els.some(el => el.id === 'panels-container' || (el.querySelector && el.querySelector('#panels-container'))));
     const buttonZone = usable.find(z => z !== panelZone && z.els.some(el => el.querySelector && el.querySelector(DOWNLOAD_CONTROL)));
     return buttonZone || panelZone || null;
@@ -2476,6 +2496,31 @@
     log(zone.edge, 'downloads: dismissed', why);
   }
 
+  /** The open Downloads popup, if its button sits on this edge. */
+  function downloadsPopupOf(zone) {
+    const popup = document.querySelector(DOWNLOADS_POPUP);
+    return popup && zone === downloadsZone() ? popup : null;
+  }
+
+  /*
+   * The bar goes → its Downloads popup goes with it. Vivaldi only closes that popup on Escape,
+   * a click elsewhere or its button; without us it would float over the page on its own.
+   * We never remove it ourselves (React owns it): it gets the Escape key it already listens to.
+   * Checked against Vivaldi 8.3; if a later version ignores it, the popup just stays until a click.
+   */
+  let closingPopup = false;
+  let popupClosedAt = 0;
+  function closeDownloadsPopup(zone) {
+    const popup = downloadsPopupOf(zone);
+    if (!popup || closingPopup) return;
+    popupClosedAt = Date.now();
+    closingPopup = true;       // our own key handlers must not take this for the user's Esc
+    try {
+      popup.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true }));
+      log(zone.edge, 'downloads: popup closed with the bar');
+    } finally { closingPopup = false; }
+  }
+
   function wireDownloads() {
     let api = null;
     try { api = window.chrome && chrome.downloads && chrome.downloads.onCreated ? chrome.downloads : null; } catch (err) { api = null; }
@@ -2487,12 +2532,14 @@
     } catch (err) { dl.api = null; log('downloads API unavailable', String(err)); }
   }
 
-  /* ── Popups at the top (e.g. the Tab Button / Ctrl+Shift+A) ────────────
-   * A popup whose anchor sits in the hidden top bar appears at the very top of the
-   * window. While our floating top bar is open it would sit on top of it → move such
-   * popups below the bar (CSS translate via data-sah-push), back when it closes.
+  /* ── Popups under an open bar (e.g. the Tab Button / Ctrl+Shift+A) ─────
+   * Vivaldi opens popups next to their button. If that button sits on a hidden bar, the
+   * popup appears right at the window edge – where our floating bar covers it once it
+   * opens. So while a bar is open, such popups move next to it (CSS translate via
+   * data-sah-push), and back when it closes. A popup under the mouse stays where it is.
    */
   const POPUP_CANDIDATES = '[role="dialog"], [role="menu"], [role="listbox"], .popup, [class*="popup" i], [class*="dropdown" i], .quick-command-container';
+  const PUSH_SLACK_PX = 8;   // overlapping the bar by less than this = placed next to a button on it
   let pushQueued = false;
 
   function queuePushOverlays() {
@@ -2501,36 +2548,62 @@
     requestAnimationFrame(() => { pushQueued = false; pushOverlays(); });
   }
 
-  function pushOverlays() {
-    const z = zones.top;
-    const open = z && (z.state === 'open' || z.state === 'closing') && z.tileGeom && state.active;
-    const pushed = document.querySelectorAll('[data-sah-push]');
-    if (!open) {
-      for (const el of pushed) { el.removeAttribute('data-sah-push'); el.style.removeProperty('--sah-push-y'); }
-      return;
+  /** The edge whose bar is shown (only one at a time; a closing one counts until it is gone). */
+  function shownZone() {
+    return ZONES.find(z => z.state === 'open') || ZONES.find(z => z.state === 'closing') || null;
+  }
+
+  function unpush(el) {
+    el.removeAttribute('data-sah-push');
+    el.style.removeProperty('--sah-push-x');
+    el.style.removeProperty('--sah-push-y');
+  }
+
+  /** How far a popup (its rect without our push) must move to clear the open bar: [x, y], or null. */
+  function pushFor(edge, g, r) {
+    const gap = lookOf(edge).gap;
+    if (r.right <= g.left || r.left >= g.right || r.bottom <= g.top || r.top >= g.bottom) return null;
+    // Top/bottom: only popups starting at the window edge. Anything further in belongs to a button on the bar.
+    if (edge === 'top') return r.top > g.top + PUSH_SLACK_PX ? null : [0, Math.ceil(g.bottom + gap - r.top)];
+    if (edge === 'bottom') return r.bottom < g.bottom - PUSH_SLACK_PX ? null : [0, Math.floor(g.top - gap - r.bottom)];
+    // Left/right: side bars are wide, so a popup would be covered wherever its button is.
+    if (edge === 'left') {
+      const x = Math.min(Math.ceil(g.right + gap - r.left), Math.floor(window.innerWidth - gap - r.right));
+      return g.right - r.left > PUSH_SLACK_PX && x > 0 ? [x, 0] : null;
     }
-    const g = z.tileGeom;
-    const below = g.bottom + lookOf('top').gap;
-    const seen = new Set();
-    for (const el of document.querySelectorAll(POPUP_CANDIDATES)) {
-      if (seen.has(el) || el.closest('[class*="sah-"], [data-sah-zone]') || ZONES.some(q => q.els.some(b => b.contains(el)))) continue;
+    const x = Math.max(Math.floor(g.left - gap - r.right), Math.ceil(gap - r.left));
+    return r.right - g.left > PUSH_SLACK_PX && x < 0 ? [x, 0] : null;
+  }
+
+  function pushOverlays() {
+    const z = state.active ? shownZone() : null;
+    const g = z && z.tileGeom;
+    const done = new Set(), keep = new Set();
+    for (const el of g ? document.querySelectorAll(POPUP_CANDIDATES) : []) {
+      if (done.has(el) || el.closest('[class*="sah-"], [data-sah-zone]') || ZONES.some(q => q.els.some(b => b.contains(el)))) continue;
       // Only the outermost popup element counts.
       let top = el;
       for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) if (p.matches(POPUP_CANDIDATES)) top = p;
-      if (seen.has(top)) continue;
-      seen.add(top);
+      if (done.has(top)) continue;
+      done.add(top);
       const cs = getComputedStyle(top);
       if ((cs.position !== 'fixed' && cs.position !== 'absolute') || cs.display === 'none' || cs.visibility === 'hidden') continue;
-      const current = parseFloat(top.style.getPropertyValue('--sah-push-y')) || 0;
-      const r = top.getBoundingClientRect();
-      const ownTop = r.top - current;   // where it would be without our push
-      if (r.width < 40 || r.height < 20 || r.right <= g.left || r.left >= g.right) continue;
-      // Starts at the top edge of the open bar (or above) → anchored to the hidden bar, not to a button on it.
-      if (ownTop > g.top + 8) continue;
+      const b = top.getBoundingClientRect();
+      if (b.width < 40 || b.height < 20) continue;
+      // Where it would be without our push – which may still be sliding, so ask for the current value.
+      const [dx, dy] = top.hasAttribute('data-sah-push') ? [...(cs.translate.match(/-?[\d.]+(?=px)/g) || []).map(Number), 0, 0] : [0, 0];
+      const push = pushFor(z.edge, g, { left: b.left - dx, right: b.right - dx, top: b.top - dy, bottom: b.bottom - dy });
+      if (!push) continue;
+      keep.add(top);
+      // Measured mid-slide the result wobbles by a pixel – don't restart the slide for that.
+      const old = ['x', 'y'].map(k => parseFloat(top.style.getPropertyValue(`--sah-push-${k}`)));
+      if (top.hasAttribute('data-sah-push') && push.every((v, i) => Math.abs(v - old[i]) < 2)) continue;
       top.setAttribute('data-sah-push', '');
-      top.style.setProperty('--sah-push-y', `${Math.ceil(below - ownTop)}px`);
+      top.style.setProperty('--sah-push-x', `${push[0]}px`);
+      top.style.setProperty('--sah-push-y', `${push[1]}px`);
     }
-    for (const el of pushed) if (!seen.has(el)) { el.removeAttribute('data-sah-push'); el.style.removeProperty('--sah-push-y'); }
+    // Not needed any more → back, but never pull a popup away from under the mouse.
+    for (const el of document.querySelectorAll('[data-sah-push]')) if (!keep.has(el) && !el.matches(':hover')) unpush(el);
   }
 
   /* ── Diagnosis: what is on screen (popups, overlays) a few seconds from now ── */
@@ -2589,13 +2662,13 @@
 
     document.addEventListener('pointerdown', e => {
       lastUiPointerDownAt = lastUiPointerAt = Date.now();
-      const zone = zoneOf(e.target);
+      const zone = pointerZoneOf(e.target);
       if (zone) zone.pointerAt = lastUiPointerDownAt;
       if (zone && e.target.closest && e.target.closest(MENU_TRIGGER)) hold(zone, 'menu', TIMING.MENU_HOLD_MS);
     }, capture);
 
     document.addEventListener('contextmenu', e => {
-      const zone = zoneOf(e.target);
+      const zone = pointerZoneOf(e.target);
       if (zone) hold(zone, 'menu', TIMING.MENU_HOLD_MS);
     }, capture);
 
@@ -2608,7 +2681,7 @@
       if (e.movementX || e.movementY) {          // real movement (not a synthetic layout-change event)
         lastUiPointerAt = now;
         for (const z of ZONES) z.requireMove = false;
-        const zone = zoneOf(e.target);
+        const zone = pointerZoneOf(e.target);
         if (zone) zone.pointerAt = now;
         // An edge stays armed only while the mouse is on its strip (or in the window frame,
         // where we get no events at all) – moving anywhere else cancels the open delay.
@@ -2629,7 +2702,7 @@
 
     const releaseDrag = () => { for (const z of ZONES) if (z.holdReason === 'drag') releaseHold(z); };
     document.addEventListener('pointerup', e => {
-      const zone = zoneOf(e.target);
+      const zone = pointerZoneOf(e.target);
       if (zone) zone.pointerAt = Date.now();
       releaseDrag();
     }, capture);
@@ -2638,10 +2711,12 @@
     // Leaving a bar.
     document.addEventListener('pointerout', e => {
       lastUiPointerAt = Date.now();
-      const from = zoneOf(e.target);
+      // A popup we moved aside stays put while the mouse is on it → check again now.
+      if (e.target.closest && e.target.closest('[data-sah-push]')) queuePushOverlays();
+      const from = pointerZoneOf(e.target);
       if (!e.relatedTarget && !e.buttons && nearWindowEdge(e)) { onEdgeExit(e, from); return; }
       if (!from) return;
-      const to = zoneOf(e.relatedTarget);
+      const to = pointerZoneOf(e.relatedTarget);
       if (to === from) return;                                   // still inside the same bar
       from.pointerInside = false;
       if (from.holdReason === 'notify') { from.holdUntil = 0; from.holdReason = ''; dismissDownloads(from, 'mouse left it'); }
@@ -2669,7 +2744,7 @@
       releaseHolds('wall');
       releaseHolds('frame');
       releaseHolds('frame-edge');
-      const zone = zoneOf(e.target);
+      const zone = pointerZoneOf(e.target);
       for (const z of ZONES) z.pointerInside = z === zone;
       if (zone) zone.pointerAt = lastUiPointerAt;
       // An armed edge stays armed only while the mouse is close to it (strip + slack).
@@ -2721,7 +2796,9 @@
       const zone = zoneOf(target);
       if (zone) {
         // Keyboard focus moved into a bar (Ctrl+L, F6, a web panel …) → show it.
-        if (settings.revealOnFocus && canUse(zone) && zone.state !== 'open') { openZone(zone, 'focus'); resetScroll(); }
+        // Not when Vivaldi only hands the focus back (e.g. to the address field) because we closed its Downloads popup.
+        const handedBack = Date.now() - popupClosedAt < TIMING.POPUP_FOCUS_BACK_MS && lastKeyAt < popupClosedAt;
+        if (settings.revealOnFocus && canUse(zone) && zone.state !== 'open') { if (!handedBack) openZone(zone, 'focus'); resetScroll(); }
         return;
       }
       if (target && target.tagName === 'WEBVIEW' && settings.closeOnPageFocus) {
@@ -2752,6 +2829,7 @@
     document.addEventListener('keyup', noteKeys, capture);
 
     document.addEventListener('keydown', e => {
+      if (closingPopup) return;
       lastKeyAt = Date.now();
       const a = document.activeElement;
       if (e.key === 'Escape' && !isTextEntry(a) && !dialog) { closeAll(true, 'Esc'); return; }
@@ -2789,7 +2867,7 @@
         if (layout) break;
       }
       if (layout) queueScan('DOM changed');
-      if (zones.top && zones.top.state !== 'idle') queuePushOverlays();   // a popup appeared while the top bar is open
+      if (shownZone()) queuePushOverlays();   // a popup appeared while a bar is open
       queueSettingsSync();
     }).observe(root, { childList: true, subtree: true });
 

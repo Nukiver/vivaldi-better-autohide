@@ -2,6 +2,17 @@
 
 Versions before 0.8.7.2 were development builds and were not released separately.
 
+## 0.8.12 – 2026-12-26
+
+- New: the Downloads popup now belongs to its bar. With the mouse on it the bar stays open, and
+  when the bar hides, the popup closes with it. Before, it floated over the page until you
+  clicked somewhere.
+- New: popups covered by an open bar on the **left, right or bottom** move next to it, not only
+  those at the top (e.g. the Tab Button / Ctrl+Shift+A with the tab bar on the left). A popup
+  stays where it is while the mouse is on it.
+- Fix: the edge for downloads is now taken from Vivaldi's own Downloads button. Another button
+  with "download" in its name (e.g. an extension) could be mistaken for it.
+
 ## 0.8.11 – 2026-12-26
 
 - New: **Downloads**. When a download starts, the edge where Vivaldi shows downloads (the
