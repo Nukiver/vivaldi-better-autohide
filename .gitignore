@@ -3,3 +3,4 @@ test-results/
 *.log
 .DS_Store
 Thumbs.db
+HANDOVER.md
