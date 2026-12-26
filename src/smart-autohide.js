@@ -1,6 +1,6 @@
 /*!
  * Better Auto-Hide for Vivaldi  –  v0.8.11
- * https://github.com/YOUR-GITHUB-USER/vivaldi-better-autohide
+ * https://github.com/Nukiver/vivaldi-better-autohide
  * MIT License
  *
  * Replaces Vivaldi's built-in "UI Auto-hide" with
