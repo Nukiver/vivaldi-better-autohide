@@ -135,6 +135,8 @@
     MAC_BUTTONS_REASSERT_MS: 2000, // macOS: say "hidden" again this often while the buttons should be hidden
     PASS_THROUGH_MS: 4000,         // click-through edges: how long the trigger zone steps aside after a click/wheel
     PANEL_NOTIFY_MS: 4000,         // a panel Vivaldi opened by itself stays visible this long
+    PANEL_SETTLE_MS: 500,          // longer than Vivaldi's own panel animation
+    PANEL_STARTUP_MS: 4000,        // panels appearing this soon after the start were open last time – not news
     POPUP_FOCUS_BACK_MS: 300,      // focus arriving this soon after we closed the Downloads popup = Vivaldi handing it back
     DL_KEEP_MAX_MS: 30 * 60 * 1000, // "keep shown while downloading": at most this long
     WINDOW_PING_MS: 300,           // other Vivaldi windows: tell them at most this often that the mouse is here
@@ -1687,6 +1689,7 @@
   /* Rescan when a bar changes size (bookmarks bar toggled, tab bar resized …). */
   const roSizes = new WeakMap();
   let observedBars = new Set();
+  const startedAt = Date.now();
   const resizeObserver = new ResizeObserver(entries => {
     let changed = false;
     for (const en of entries) {
@@ -1695,6 +1698,7 @@
       roSizes.set(en.target, { width, height });
       if (prev && (Math.abs(prev.width - width) > 1 || Math.abs(prev.height - height) > 1)) changed = true;
       if (prev) maybeAnnouncePanel(en.target, width - prev.width);
+      if (en.target.matches(FLOATING_PANEL)) queueOverhang();
     }
     if (changed) queueScan('bar size changed');
   });
@@ -1712,6 +1716,51 @@
     hold(zone, 'notify', TIMING.PANEL_NOTIFY_MS);
   }
 
+  /*
+   * A panel floating over the page (Vivaldi's "Floating Panel" option) sticks out of its bar:
+   * the bar is only as wide as its icons. To hide it too, the edge slides out further by
+   * exactly that part. It stays open for Vivaldi and comes back with the bar, like a docked
+   * panel; Vivaldi's own "Auto-Close Inactive Panel" still closes it on a click elsewhere.
+   */
+  const FLOATING_PANEL = '.panel-group';
+  let overhangTimer = 0;
+
+  function overhangOf(zone) {
+    let out = 0;
+    if (zone.edge !== 'left' && zone.edge !== 'right') return out;
+    for (const bar of zone.els) {
+      const b = bar.getBoundingClientRect();     // bar and panel move together, so only their difference counts
+      for (const panel of bar.querySelectorAll(FLOATING_PANEL)) {
+        const p = panel.getBoundingClientRect();
+        if (p.width >= 1 && p.height >= 1) out = Math.max(out, zone.edge === 'right' ? b.left - p.left : p.right - b.right);
+      }
+    }
+    return Math.ceil(out);
+  }
+
+  function updateOverhang(zone) {
+    const out = overhangOf(zone);
+    if (out === (zone.overhang || 0)) return;
+    zone.overhang = out;
+    HTML.style.setProperty(`--sah-overhang-${zone.edge}`, `${out}px`);
+  }
+
+  /** The panel changed while its bar is hidden → adjust once Vivaldi's own panel animation is over. */
+  function queueOverhang() {
+    clearTimeout(overhangTimer);
+    overhangTimer = setTimeout(() => { for (const z of ZONES) if (z.state === 'idle' || z.state === 'armed') updateOverhang(z); }, TIMING.PANEL_SETTLE_MS);
+  }
+
+  /** Vivaldi creates the panel element when a panel is first opened → watch it from then on. */
+  function watchNewPanel(node) {
+    if (Date.now() - startedAt < TIMING.PANEL_STARTUP_MS) return;   // a panel left open last time: scans find it
+    for (const el of node.matches(FLOATING_PANEL) ? [node] : node.querySelectorAll(FLOATING_PANEL)) {
+      if (roSizes.has(el) || !ZONES.some(z => z.els.some(b => b.contains(el)))) continue;
+      roSizes.set(el, { width: 0, height: 0 });
+      resizeObserver.observe(el);
+    }
+  }
+
   function observeBars(elements) {
     const next = new Set(elements);
     for (const el of observedBars) if (!next.has(el)) resizeObserver.unobserve(el);
@@ -1726,7 +1775,7 @@
     // A panel floating over the page (Vivaldi's "panel as overlay") opens without making the
     // panel container wider – watch the panel itself too.
     for (const el of next) {
-      for (const inner of el.querySelectorAll ? el.querySelectorAll('.panel-group') : []) {
+      for (const inner of el.querySelectorAll ? el.querySelectorAll(FLOATING_PANEL) : []) {
         if (observedBars.has(inner)) continue;
         const r = inner.getBoundingClientRect();
         if (!roSizes.has(inner)) roSizes.set(inner, { width: r.width < 2 ? 0 : r.width, height: r.height });
@@ -2011,6 +2060,7 @@
 
   function setOpenAttr(zone, open) {
     const attr = `data-sah-${zone.edge}`;
+    if (!open) updateOverhang(zone);   // before it starts sliding out
     if (open) HTML.setAttribute(attr, 'open'); else HTML.removeAttribute(attr);
     zone.strip?.classList.toggle('sah-open', open); // debug colours: armed = yellow, open = green
     layoutStrips();
@@ -2861,6 +2911,7 @@
         for (const list of [m.addedNodes, m.removedNodes]) {
           for (const nd of list) {
             if (nd.nodeType === 1 && (nd.id === 'browser' || nd.matches(BAR_SELECTOR))) { layout = true; break; }
+            if (nd.nodeType === 1 && nd.isConnected) watchNewPanel(nd);
           }
           if (layout) break;
         }

@@ -76,9 +76,9 @@ Automatically*). In *Downloads* (mod settings):
 - *Show it briefly when a download finished* (on): if you dismissed it meanwhile.
 
 Moving the mouse onto that edge and away, or clicking into the page, ends this
-early; the bar then behaves normally. If you use Vivaldi's Downloads button, its popup
-belongs to the bar: with the mouse on the popup the bar stays open, and when the bar
-hides, the popup closes too. The section only shows up if Vivaldi gives
+early; the bar then behaves normally. The Downloads panel (docked or floating) and the
+popup of Vivaldi's Downloads button belong to their bar: with the mouse on them the bar
+stays open, and when the bar hides, they hide too. The section only shows up if Vivaldi gives
 the mod its downloads interface.
 
 **Two Vivaldi windows side by side: a bar stays open when I move to the other window.**
@@ -234,7 +234,7 @@ tools/diagnose.js        diagnostics snippet for bug reports
 ```bash
 npm install
 npx playwright install chromium     # or: set CHROME_PATH to an installed Chrome
-npm test                            # mod behaviour, ~125 tests in headless Chromium
+npm test                            # mod behaviour, ~130 tests in headless Chromium
 bash test/installer-test.sh         # Linux/macOS installer
 powershell -File test\installer-test.ps1   # Windows installer
 ```

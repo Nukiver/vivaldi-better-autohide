@@ -1629,6 +1629,55 @@ async function freshPage() {
     await sleep(200);
     assert(new Set(seen).size === 1 && (await settings()).look.opacity === 80, seen.join());
   });
+  // Vivaldi's "Floating Panel" option: the bar keeps the width of its icons, the panel sticks out of it.
+  const floatPanel = (sel, side, width) => page.evaluate(([q, sd, w]) => {
+    const p = document.querySelector(q); p.style.cssText = `position:absolute;top:0;bottom:0;${sd}:100%;width:${w}px`;
+  }, [sel, side, width]);
+  await test('floating panel: the mouse on it keeps the bar open; it hides completely with the bar and comes back with it', async () => {
+    await away();
+    await floatPanel('#panels-container .panel-group', 'right', 0); await sleep(500);
+    const small = (await rect('#panels-container')).x;
+    await page.mouse.move(1599, 300); await sleep(800);
+    await floatPanel('#panels-container .panel-group', 'right', 300);
+    const bar = (await rect('#panels-container')).x;
+    await page.mouse.move(bar - 150, 400, { steps: 3 }); await sleep(900);
+    const on = { bar: await attr('data-sah-right'), r: (await rect('#panels-container .panel-group')).r };
+    await away();
+    const hidden = { bar: await attr('data-sah-right'), x: (await rect('#panels-container .panel-group')).x };
+    await page.mouse.move(1599, 300); await sleep(900);
+    const again = (await rect('#panels-container .panel-group')).r;
+    await away();
+    await floatPanel('#panels-container .panel-group', 'right', 0);  // Vivaldi closes it (click on the page)
+    await sleep(900);
+    const after = (await rect('#panels-container')).x;
+    assert(on.bar === 'open' && on.r === bar && hidden.bar === null && hidden.x >= 1600 && again === bar && after === small,
+      JSON.stringify({ small, bar, on, hidden, again, after }));
+  });
+  await test('floating panel on the left hides completely too', async () => {
+    await page.evaluate(() => { const p = document.createElement('div'); p.className = 'panel-group'; p.id = 'leftpanel'; document.querySelector('.tabbar-wrapper').append(p); });
+    await floatPanel('#leftpanel', 'left', 0);
+    await page.mouse.move(1, 300); await sleep(800);
+    await floatPanel('#leftpanel', 'left', 300);
+    await away();
+    const r = (await rect('#leftpanel')).r;
+    await page.evaluate(() => document.getElementById('leftpanel').remove());
+    await sleep(700);
+    assert(r <= 0, 'right end at ' + r);
+  });
+  await test('floating panel: Vivaldi opening one for the very first time shows the edge', async () => {
+    await page.evaluate(() => { window.__pg = document.querySelector('#panels-container .panel-group'); window.__pg.remove(); });
+    await sleep(700);
+    const before = await attr('data-sah-right');
+    await page.evaluate(() => { const p = document.createElement('div'); p.className = 'panel-group'; p.id = 'firstpanel';
+      p.style.cssText = 'position:absolute;top:0;bottom:0;right:100%;width:300px'; document.getElementById('panels-container').prepend(p); });
+    await sleep(400);
+    const shown = await attr('data-sah-right');
+    await sleep(5000);
+    const later = { bar: await attr('data-sah-right'), x: (await rect('#firstpanel')).x };
+    await page.evaluate(() => { document.getElementById('firstpanel').remove(); window.__pg.style.cssText = ''; document.getElementById('panels-container').prepend(window.__pg); });
+    await sleep(5500);
+    assert(before === null && shown === 'open' && later.bar === null && later.x >= 1600, JSON.stringify({ before, shown, later }));
+  });
   // Vivaldi's Downloads popup: closes on Escape and hands the focus back to where it was (here: the address field).
   const addDownloadsPopup = () => page.evaluate(() => {
     if (!document.getElementById('dl-own')) {

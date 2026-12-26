@@ -69,11 +69,12 @@ html[data-sah-active] .sah-tile {
 /*
  * Hidden: slid out past the window edge. --sah-slide is the SAME distance for
  * all bars of an edge and their tile (set by the script), so they move as one block.
+ * --sah-overhang-*: extra distance for a panel that floats over the page beside its bar.
  */
 html[data-sah-active] :is([data-sah-zone="top"], .sah-tile[data-sah-tile="top"])       { transform: translateY(calc(-1 * var(--sah-slide, 100vh))) !important; }
 html[data-sah-active] :is([data-sah-zone="bottom"], .sah-tile[data-sah-tile="bottom"]) { transform: translateY(var(--sah-slide, 100vh)) !important; }
-html[data-sah-active] :is([data-sah-zone="left"], .sah-tile[data-sah-tile="left"])     { transform: translateX(calc(-1 * var(--sah-slide, 100vw))) !important; }
-html[data-sah-active] :is([data-sah-zone="right"], .sah-tile[data-sah-tile="right"])   { transform: translateX(var(--sah-slide, 100vw)) !important; }
+html[data-sah-active] :is([data-sah-zone="left"], .sah-tile[data-sah-tile="left"])     { transform: translateX(calc(-1 * var(--sah-slide, 100vw) - var(--sah-overhang-left, 0px))) !important; }
+html[data-sah-active] :is([data-sah-zone="right"], .sah-tile[data-sah-tile="right"])   { transform: translateX(calc(var(--sah-slide, 100vw) + var(--sah-overhang-right, 0px))) !important; }
 
 /* Shown. */
 html[data-sah-active][data-sah-top="open"]    :is([data-sah-zone="top"], .sah-tile[data-sah-tile="top"]),
