@@ -1,5 +1,5 @@
 /*!
- * Better Auto-Hide for Vivaldi  –  v0.8.12
+ * Better Auto-Hide for Vivaldi  –  v0.8.13
  * https://github.com/Nukiver/vivaldi-better-autohide
  * MIT License
  *
@@ -75,7 +75,7 @@
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.12';
+  const VERSION = '0.8.13';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
   const SYNC_KEY = 'smartAutoHide.sync.v1';            // copy in chrome.storage.sync (Vivaldi Sync)
   const SAVED_AT_KEY = 'smartAutoHide.savedAt.v1';     // when settings were last changed on THIS device
@@ -1435,13 +1435,28 @@
    * shows up as a dark strip at the window edge. On auto-hidden edges we let
    * the page reach the window edge (only while the mod is active).
    */
-  let flushRules = [];
+  const flushed = new Map();   // element → Map(CSS property → edge). Kept between scans, so the page doesn't jump.
   let pageInsets = null;
 
+  function flushRules() {
+    const css = [];
+    let n = 0;
+    for (const [el, props] of flushed) {
+      if (!el.isConnected) { flushed.delete(el); continue; }
+      const id = String(++n);
+      if (el.getAttribute('data-sah-flush') !== id) el.setAttribute('data-sah-flush', id);
+      const decl = [...props].filter(([, edge]) => canUse(zones[edge])).map(([prop]) => `${prop}:0 !important`);
+      if (decl.length) css.push(`html[data-sah-active] [data-sah-flush="${id}"]{${decl.join(';')}}`);
+    }
+    return css;
+  }
+
+  function clearFlush() {
+    for (const el of flushed.keys()) el.removeAttribute('data-sah-flush');
+    flushed.clear();
+  }
+
   function flushPage(vw, vh) {
-    flushRules = [];
-    for (const el of document.querySelectorAll('[data-sah-flush]')) el.removeAttribute('data-sah-flush');
-    writeRules();
     const views = [...document.querySelectorAll('#webview-container webview')]
       .map(el => ({ el, r: el.getBoundingClientRect() }))
       .filter(v => v.r.width > 0 && v.r.height > 0)
@@ -1453,23 +1468,20 @@
     const sides = EDGES.filter(e => canUse(zones[e]) && gaps[e] > 0.5 && gaps[e] <= 24);
     if (!sides.length) return;
     const container = document.getElementById('webview-container');
-    let n = 0;
+    let found = false;
     for (let node = wv; node && node.nodeType === 1; node = node.parentElement) {
       const cs = getComputedStyle(node);
-      const decl = [];
       for (const side of sides) {
         for (const prop of [`margin-${side}`, `padding-${side}`, `border-${side}-width`]) {
-          if (parseFloat(cs.getPropertyValue(prop)) > 0) decl.push(`${prop}:0 !important`);
+          if (!(parseFloat(cs.getPropertyValue(prop)) > 0)) continue;
+          if (!flushed.has(node)) flushed.set(node, new Map());
+          flushed.get(node).set(prop, side);
+          found = true;
         }
-      }
-      if (decl.length) {
-        const id = String(++n);
-        node.setAttribute('data-sah-flush', id);
-        flushRules.push(`html[data-sah-active] [data-sah-flush="${id}"]{${decl.join(';')}}`);
       }
       if (node === container || !container) break;
     }
-    if (flushRules.length) {
+    if (found) {
       writeRules();
       const after = wv.getBoundingClientRect();
       pageInsets = { top: after.top, left: after.left, right: vw - after.right, bottom: vh - after.bottom };
@@ -1477,8 +1489,36 @@
     }
   }
 
+  /*
+   * A web page runs in its own process and is told about EVERY size its <webview> gets, even
+   * one that only exists while a scan measures and never reaches the screen. (Seen in 8.3: the
+   * page shrank and grew back within 20 ms – it "flapped".) So the pages keep their size while
+   * we measure. Out of the flow, they can't influence the bars we are measuring either.
+   */
+  let holdStyle = null;
+
+  function holdPages() {
+    const css = [];
+    for (const el of document.querySelectorAll('webview')) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) continue;
+      const id = String(css.length + 1);
+      el.setAttribute('data-sah-hold', id);
+      css.push(`[data-sah-hold="${id}"]{position:absolute !important;box-sizing:border-box !important;` +
+        `width:${r.width}px !important;height:${r.height}px !important;` +
+        'min-width:0 !important;min-height:0 !important;max-width:none !important;max-height:none !important}');
+    }
+    if (!holdStyle) { holdStyle = h('style', { id: 'sah-hold' }); document.head.appendChild(holdStyle); }
+    holdStyle.textContent = css.join('\n');
+  }
+
+  function releasePages() {
+    for (const el of document.querySelectorAll('[data-sah-hold]')) el.removeAttribute('data-sah-hold');
+    if (holdStyle) holdStyle.textContent = '';
+  }
+
   function writeRules() {
-    const css = [...flushRules];
+    const css = flushRules();
     for (const z of ZONES) {
       const look = lookOf(z.edge);
       for (const it of z.items) if (it.sid) css.push(ruleFor(it, look, z.slide));
@@ -1512,12 +1552,18 @@
 
   /**
    * Measures Vivaldi's natural layout and (re)builds our overlay geometry.
-   * All measuring happens synchronously in one task, so nothing flickers.
+   * All measuring happens synchronously in one task, so the UI doesn't flicker – and the
+   * web pages keep their size meanwhile (holdPages).
    */
   function scan(why) {
     clearTimeout(scanTimer);
     scanTimer = 0;
     if (!refreshBrowserEl() || !dynStyle) return;
+    holdPages();
+    try { measureLayout(why); } finally { releasePages(); }
+  }
+
+  function measureLayout(why) {
     scanTimes.push(Date.now());
     lastLayoutSig = layoutSignature();
     const wasActive = state.active;
@@ -1652,11 +1698,11 @@
         }
       }
       if (tileFix) writeRules();
+      releasePages();   // the new layout is complete: now they get their final size, once
       flushPage(vw, vh);
       HTML.removeAttribute('data-sah-measuring');
     } else {
-      flushRules = [];
-      for (const el of document.querySelectorAll('[data-sah-flush]')) el.removeAttribute('data-sah-flush');
+      clearFlush();
       writeRules();
     }
 

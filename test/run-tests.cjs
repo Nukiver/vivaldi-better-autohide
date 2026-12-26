@@ -374,7 +374,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.12' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.13' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 
@@ -1731,6 +1731,47 @@ async function freshPage() {
     await page.evaluate(() => { window.__dlEnd(22); for (const id of ['dl-ext', 'dl-own']) document.getElementById(id).remove(); });
     await sleep(4000);
     assert(r.bar === 'open' && r.top === null, JSON.stringify(r));
+  });
+
+  console.log('The page keeps still (0.8.13)');
+  // Every size the <webview> has at any moment of a scan reaches the page (another process) – so look at all of them.
+  const sizesDuring = action => page.evaluate(async code => {
+    const wv = document.getElementById('page'), seen = new Set(), P = Element.prototype, orig = P.getBoundingClientRect;
+    const note = () => seen.add(`${wv.offsetWidth}x${wv.offsetHeight}`);
+    note();
+    P.getBoundingClientRect = function () { note(); return orig.call(this); };
+    try { await (0, eval)(`(async () => { ${code} })()`); } finally { P.getBoundingClientRect = orig; }
+    note();
+    return [...seen];
+  }, action);
+  await test('measuring the bars never resizes the page, not even for a moment', async () => {
+    await page.mouse.move(800, 450); await sleep(600);
+    const rescan = await sizesDuring('window.BetterAutoHide.rescan()');
+    const panel = await sizesDuring(`const g = document.querySelector('.panel-group'); g.style.width = '300px'; await new Promise(r => setTimeout(r, 700)); g.style.width = ''; await new Promise(r => setTimeout(r, 700));`);
+    const left = await page.evaluate(() => document.querySelectorAll('[data-sah-hold]').length + document.getElementById('sah-hold').textContent.length);
+    assert(rescan.join() === '1600x900' && panel.join() === '1600x900' && left === 0, JSON.stringify({ rescan, panel, left }));
+    await sleep(4500);                                              // the panel was announced: let it hide again
+  });
+  await test('switching an edge off gives its margin back to the page, in one step', async () => {
+    const pad = () => page.evaluate(() => getComputedStyle(document.getElementById('webview-container')).paddingRight);
+    const on = await pad();
+    const steps = await sizesDuring('window.BetterAutoHide.set({ zones: { right: { enabled: false } } })');
+    const off = await pad();
+    await page.evaluate(() => window.BetterAutoHide.set({ zones: { right: { enabled: true } } }));
+    await sleep(300);
+    const again = await pad();
+    assert(on === '0px' && off === '6px' && again === '0px' && steps.length === 2, JSON.stringify({ on, off, again, steps }));
+  });
+  await test('a scan that fails halfway does not leave the page stuck at a fixed size', async () => {
+    const r = await page.evaluate(() => {
+      const P = Element.prototype, orig = P.closest; let failed = false;
+      P.closest = () => { throw new Error('test'); };
+      try { window.BetterAutoHide.rescan(); } catch (err) { failed = true; } finally { P.closest = orig; }
+      const held = document.querySelectorAll('[data-sah-hold]').length;
+      window.BetterAutoHide.rescan();
+      return { failed, held, w: document.getElementById('page').offsetWidth };
+    });
+    assert(r.failed && r.held === 0 && r.w === 1600, JSON.stringify(r));
   });
 
   console.log('Multiple windows (0.3.0)');

@@ -2,6 +2,13 @@
 
 Versions before 0.8.7.2 were development builds and were not released separately.
 
+## 0.8.13 – 2026-12-26
+
+- Fix: the web page moved for a brief moment when a panel was opened or closed (and whenever
+  else the mod measured the toolbars again). The page now keeps its size meanwhile. When the
+  layout really changes, e.g. an edge is switched on or off, it changes in one step instead of
+  up to four.
+
 ## 0.8.12 – 2026-12-26
 
 - Fix: with Vivaldi's *Floating Panel* option, an open panel (e.g. Downloads) stayed on the page
