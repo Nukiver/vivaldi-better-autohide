@@ -374,7 +374,7 @@ async function freshPage() {
   });
   await test('report() contains a trace of decisions', async () => {
     const r = JSON.parse(await page.evaluate(() => window.SmartAutoHide.report()));
-    assert(r.version === '0.8.10' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
+    assert(r.version === '0.8.11' && r.trace.length > 10 && r.status.candidates.length >= 4, 'report incomplete');
     assert(r.trace.some(l => l.includes('anti-stuck')), 'no anti-stuck entry in trace');
   });
 
@@ -1429,6 +1429,149 @@ async function freshPage() {
       await sleep(100);
       assert((await A.p.evaluate(() => window.SmartAutoHide.settings.zones.left.openDelay)) === 555, 'adopted although sync is off');
     } finally { await A.c.close(); await B.c.close(); }
+  });
+
+  console.log('Windows, focus, downloads, popups (0.8.11)');
+  await test('leaving a bar to the page without "relatedTarget" (macOS) closes it normally – no 6 s hold', async () => {
+    await page.mouse.move(800, 1); await sleep(400);
+    assert((await attr('data-sah-top')) === 'open', 'precondition');
+    // macOS: the real move onto the page arrives WITHOUT relatedTarget – swallow the normal event, send that one.
+    await page.evaluate(() => {
+      window.__block = e => { if (e.isTrusted) e.stopImmediatePropagation(); };
+      for (const type of ['pointerout', 'pointerover', 'pointerleave', 'pointerenter']) window.addEventListener(type, window.__block, true);
+    });
+    await page.mouse.move(800, 500);
+    await page.evaluate(() => {
+      for (const type of ['pointerout', 'pointerover', 'pointerleave', 'pointerenter']) window.removeEventListener(type, window.__block, true);
+      document.querySelector('.mainbar').dispatchEvent(new PointerEvent('pointerout', { bubbles: true, clientX: 800, clientY: 500, relatedTarget: null }));
+    });
+    await sleep(700);                                               // close delay 350 ms
+    const r = { open: await attr('data-sah-top'), why: (await status()).edges.top.staysOpenBecause };
+    assert(r.open === null, JSON.stringify(r));
+    await page.mouse.move(800, 600); await sleep(300);
+  });
+  await test('two Vivaldi windows: the mouse arriving in the other window closes this one\u2019s bar at once', async () => {
+    await page.mouse.move(800, 1); await sleep(400);
+    assert((await attr('data-sah-top')) === 'open', 'precondition');
+    const other = await ctx.newPage();
+    try {
+      await other.goto(URL);
+      await other.waitForFunction(() => window.BetterAutoHide && document.documentElement.hasAttribute('data-sah-active'));
+      await sleep(300);
+      // Two windows side by side are not maximized: leaving over the shared edge looks like the
+      // window frame, so the bar would wait 500 ms – unless the other window says the mouse is there.
+      await page.evaluate(() => {
+        document.getElementById('browser').classList.remove('maximized');
+        document.documentElement.dispatchEvent(new MouseEvent('mouseleave', { clientX: 1599, clientY: 20 }));
+      });
+      await other.mouse.move(400, 400); await other.mouse.move(410, 405);
+      await sleep(150);
+      assert((await attr('data-sah-top')) === null, 'bar still open while the mouse is in the other window');
+    } finally { await other.close(); await page.evaluate(() => document.getElementById('browser').classList.add('maximized')); }
+    await page.mouse.move(800, 600); await sleep(300);
+  });
+  await test('switching apps while the ignore key is down does not leave the zones disabled', async () => {
+    await page.evaluate(() => window.BetterAutoHide.set({ ignoreModifier: 'shift' }));
+    await page.keyboard.down('Shift');
+    await sleep(50);
+    const away = await page.evaluate(() => document.querySelector('.sah-strip[data-edge="right"]').classList.contains('sah-ignored'));
+    await page.evaluate(() => {                                    // Vivaldi loses focus; the key is released in the other app
+      const orig = document.hasFocus.bind(document);
+      document.hasFocus = () => false;
+      window.dispatchEvent(new Event('blur'));
+      setTimeout(() => { document.hasFocus = orig; }, 100);
+    });
+    await sleep(200);
+    const after = await page.evaluate(() => document.querySelector('.sah-strip[data-edge="right"]').classList.contains('sah-ignored'));
+    await page.evaluate(() => window.BetterAutoHide.set({ ignoreModifier: 'none' }));
+    await page.keyboard.up('Shift');
+    assert(away && !after, `away=${away} after=${after}`);
+    await page.mouse.move(800, 450); await sleep(300);
+  });
+  await test('downloads: the panel edge shows when a download starts, stays while it runs, hides after it finished', async () => {
+    await page.evaluate(() => window.BetterAutoHide.set({ dlHideAfterMs: 600 }));
+    await page.mouse.move(800, 450);
+    await page.evaluate(() => window.__dlStart(1));
+    await sleep(100);
+    const shown = await attr('data-sah-right');
+    await sleep(4600);                                              // longer than a normal panel notification
+    const kept = await attr('data-sah-right');
+    await page.evaluate(() => window.__dlEnd(1));
+    await sleep(300);
+    const afterEnd = await attr('data-sah-right');
+    await sleep(1300);                                              // 600 ms + the bar's own close delay
+    const hidden = await attr('data-sah-right');
+    assert(shown === 'open' && kept === 'open' && afterEnd === 'open' && hidden === null, JSON.stringify({ shown, kept, afterEnd, hidden }));
+    await sleep(300);
+  });
+  await test('downloads: moving the mouse onto it and away ends that early; finishing then shows it briefly', async () => {
+    await page.evaluate(() => window.__dlStart(2));
+    await sleep(100);
+    await page.mouse.move(1500, 450, { steps: 3 });                // onto the panel …
+    await page.mouse.move(800, 450, { steps: 3 });                 // … and away
+    await sleep(800);
+    const dismissed = await attr('data-sah-right');
+    await page.evaluate(() => window.__dlEnd(2, 'interrupted'));
+    await sleep(150);
+    const onFinish = await attr('data-sah-right');
+    await sleep(1500);
+    const gone = await attr('data-sah-right');
+    assert(dismissed === null && onFinish === 'open' && gone === null, JSON.stringify({ dismissed, onFinish, gone }));
+  });
+  await test('downloads: a Downloads button on a toolbar wins over the panel edge; settings group present', async () => {
+    const r = await page.evaluate(() => {
+      const b = document.createElement('button'); b.setAttribute('name', 'Downloads'); b.id = 'dl-btn';
+      document.querySelector('.mainbar').appendChild(b);
+      return true;
+    });
+    await page.evaluate(() => window.__dlStart(3));
+    await sleep(150);
+    const top = await attr('data-sah-top'), right = await attr('data-sah-right');
+    await page.evaluate(() => window.__dlEnd(3));
+    await page.evaluate(() => document.getElementById('dl-btn').remove());
+    await sleep(1200);
+    const ui = await page.evaluate(() => { window.BetterAutoHide.openSettings(); const g = document.querySelector('.sah-dialog .sah-downloads'); const v = !!g && !g.hidden; document.querySelector('.sah-dialog .sah-close').click(); return v; });
+    await page.evaluate(() => window.BetterAutoHide.set({ dlHideAfterMs: 3000 }));
+    assert(r && top === 'open' && right === null && ui, JSON.stringify({ top, right, ui }));
+    await page.mouse.move(800, 600); await sleep(500);
+  });
+  await test('a panel floating over the page (panel container keeps its width) is announced too', async () => {
+    await page.evaluate(() => { const c = document.getElementById('panels-container'); c.style.width = '260px'; c.style.overflow = 'visible';
+      document.querySelector('.panel-group').style.width = '0px'; });
+    await sleep(600);
+    await page.evaluate(() => { document.querySelector('.panel-group').style.width = '300px'; });
+    await sleep(300);
+    const open = await attr('data-sah-right');
+    await page.evaluate(() => { const c = document.getElementById('panels-container'); c.style.width = ''; c.style.overflow = '';
+      document.querySelector('.panel-group').style.width = ''; });
+    assert(open === 'open', 'overlay panel not announced');
+    await sleep(4500);
+  });
+  await test('popups at the top (Tab Button / Ctrl+Shift+A) move below the open top bar; menus from the bar stay', async () => {
+    await page.evaluate(() => {
+      const pop = document.createElement('div'); pop.id = 'tabpop'; pop.setAttribute('role', 'dialog');
+      pop.style.cssText = 'position:fixed;top:2px;right:60px;width:420px;height:300px;background:#222';
+      document.body.append(pop);
+    });
+    await sleep(100);
+    const closedTop = await page.evaluate(() => document.getElementById('tabpop').getBoundingClientRect().top);
+    await page.mouse.move(800, 1);
+    await sleep(600);
+    await page.evaluate(() => {                                    // a menu opened from a button on the (now open) bar
+      const mb = document.querySelector('.mainbar').getBoundingClientRect();
+      const menu = document.createElement('div'); menu.id = 'barmenu'; menu.setAttribute('role', 'menu');
+      menu.style.cssText = `position:fixed;top:${Math.round(mb.bottom + 2)}px;left:200px;width:200px;height:120px;background:#333`;
+      document.body.append(menu);
+    });
+    await sleep(400);                                               // popups are checked while the top bar is open
+    const r = await page.evaluate(() => ({ pop: document.getElementById('tabpop').getBoundingClientRect().top,
+      menuPushed: document.getElementById('barmenu').hasAttribute('data-sah-push'),
+      tileBottom: document.querySelector('.sah-tile[data-sah-tile="top"]').getBoundingClientRect().bottom }));
+    await page.mouse.move(800, 600);
+    await page.waitForFunction(() => !document.documentElement.hasAttribute('data-sah-top'), null, { timeout: 3000 });
+    await sleep(400);
+    const back = await page.evaluate(() => { const v = document.getElementById('tabpop').getBoundingClientRect().top; document.getElementById('tabpop').remove(); document.getElementById('barmenu').remove(); return v; });
+    assert(closedTop < 5 && r.pop >= r.tileBottom && !r.menuPushed && back < 5, JSON.stringify({ closedTop, ...r, back }));
   });
 
   console.log('Multiple windows (0.3.0)');

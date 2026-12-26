@@ -2,6 +2,26 @@
 
 Versions before 0.8.7.2 were development builds and were not released separately.
 
+## 0.8.11 – 2026-12-26
+
+- New: **Downloads**. When a download starts, the edge where Vivaldi shows downloads (the
+  panel edge, or a toolbar with a Downloads button) is shown and kept while it runs, then
+  hidden 3 s after the last one finished. Moving the mouse onto it or clicking into the page
+  ends that early; if so, it shows briefly once the download is done. All of it is adjustable.
+  Whether the Downloads panel/popup itself opens stays Vivaldi's setting.
+- New: popups that start at the top of the window (e.g. the Tab Button / Ctrl+Shift+A) move
+  below the floating top bar while it is open, and back when it closes. Menus opened from
+  buttons on the bar are not touched. `BetterAutoHide.snapshot(5)` helps if one is missed.
+- Fix: panels floating over the page ("panel as overlay") are now noticed when Vivaldi opens
+  them by itself.
+- Fix: two Vivaldi windows side by side. A bar no longer stays open when the mouse moves into
+  the other window: that window tells the first one right away.
+- Fix (macOS): moving from a bar into the page or another window was taken for a window-drag
+  area, so the bar stayed open for up to 6 s. Now only a spot that is really on the bar counts.
+- Fix: after switching apps or desktops, the edges didn't react until the mouse passed over
+  the browser UI. The cause was a key held while Vivaldi lost focus (e.g. the ignore key), whose
+  release Vivaldi never saw. Keys and mouse buttons are now forgotten on every focus change.
+
 ## 0.8.10 – 2026-12-01
 
 - Changed: the **ignore key** now moves the trigger zones out of the way while held, so

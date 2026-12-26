@@ -1,5 +1,5 @@
 /*!
- * Better Auto-Hide for Vivaldi  –  v0.8.10
+ * Better Auto-Hide for Vivaldi  –  v0.8.11
  * https://github.com/YOUR-GITHUB-USER/vivaldi-better-autohide
  * MIT License
  *
@@ -75,7 +75,7 @@
    * 1. CONSTANTS & DEFAULTS
    * ════════════════════════════════════════════════════════════════════════ */
 
-  const VERSION = '0.8.10';
+  const VERSION = '0.8.11';
   const STORAGE_KEY = 'smartAutoHide.settings.v1';
   const SYNC_KEY = 'smartAutoHide.sync.v1';            // copy in chrome.storage.sync (Vivaldi Sync)
   const SAVED_AT_KEY = 'smartAutoHide.savedAt.v1';     // when settings were last changed on THIS device
@@ -134,7 +134,9 @@
     IGNORE_UNCONFIRMED_MS: 10000,  // without Vivaldi's key events: forget a held key nobody re-confirmed
     MAC_BUTTONS_REASSERT_MS: 2000, // macOS: say "hidden" again this often while the buttons should be hidden
     PASS_THROUGH_MS: 4000,         // click-through edges: how long the trigger zone steps aside after a click/wheel
-    PANEL_NOTIFY_MS: 4000,         // a panel Vivaldi opened by itself stays visible this long
+    PANEL_NOTIFY_MS: 4000,
+    DL_KEEP_MAX_MS: 30 * 60 * 1000, // "keep shown while downloading": at most this long
+    WINDOW_PING_MS: 300,           // other Vivaldi windows: tell them at most this often that the mouse is here         // a panel Vivaldi opened by itself stays visible this long
     TRACE_SIZE: 200,               // entries kept for BetterAutoHide.report()
   };
 
@@ -157,6 +159,7 @@
     stale:   { min: 0, sliderMax: 20000, step: 500, hardMax: 3600000 }, // ms (0 = off)
     handoff: { min: 0, sliderMax: 1000, step: 50, hardMax: 10000 },   // ms
     ignoreRelease: { min: 0, sliderMax: 2000, step: 50, hardMax: 60000 }, // ms
+    dlHide: { min: 0, sliderMax: 10000, step: 250, hardMax: 600000 },     // ms
     blur:    { min: 0, sliderMax: 40, step: 1, hardMax: 200 },        // px
     gap:     { min: 0, sliderMax: 24, step: 1, hardMax: 200 },        // px
     radius:  { min: 0, sliderMax: 24, step: 1, hardMax: 200 },        // px
@@ -196,6 +199,10 @@
     hideMacButtons: true,    // macOS: hide the native window buttons while the top edge is hidden
     macButtonsPosition: 'auto', // macOS: Vivaldi's preset for the buttons while our top bar is shown ('auto' = Vivaldi's own)
     syncWithVivaldi: true,   // share the settings between devices through Vivaldi Sync (per device)
+    dlShowOnStart: true,     // a download starts → show the edge where Vivaldi shows downloads
+    dlKeepWhileRunning: true,// … and keep it shown until the download has finished
+    dlHideAfterMs: 3000,     // … then hide it this long after the last download finished
+    dlShowOnFinish: true,    // finished while that edge was hidden → show it briefly
     instantModifier: 'none',
     requireModifier: false,  // forum request: toolbars open ONLY while the instant-open key is held
     ignoreModifier: 'none',  // while held, the trigger zones ignore the mouse (global)
@@ -251,6 +258,12 @@
       ignoreConflictRequire: 'Same key as the instant-open key, and toolbars open ONLY while that key is held: this edge can\u2019t be opened with the mouse at all.',
       ignoreAltNote: 'Note: pressing Alt on its own can also open Vivaldi\u2019s menu. Ctrl or Shift avoid that.',
       ignoreReleaseMs: 'Keep ignoring after release',
+      downloads: 'Downloads',
+      downloadsHint: 'Shows the edge where Vivaldi shows downloads (the panel, or a toolbar with a Downloads button). Whether the Downloads panel or popup itself opens is decided by Vivaldi: Settings \u2192 Downloads \u2192 \u201cDisplay Downloads Automatically\u201d. Moving the mouse onto it, or clicking into the page, ends this early.',
+      dlShowOnStart: 'Show it when a download starts',
+      dlKeepWhileRunning: 'Keep it shown while downloading',
+      dlHideAfterMs: 'Hide after the download finished',
+      dlShowOnFinish: 'Show it briefly when a download finished',
       ignoreReleaseHint: 'After you let go of the key, the trigger zones stay out of the way this long (0 = right away). When they come back, a resting mouse opens nothing \u2013 move it to use the edge again. Not after a quick shortcut with the same key.',
       statusIgnore: 'ignore',
       statusShow: 'show', statusHide: 'hide', statusOff: 'Off', statusNoBar: 'No toolbar in this window',
@@ -344,6 +357,12 @@
       ignoreConflictRequire: 'Gleiche Taste wie die Sofort-\u00d6ffnen-Taste, und Leisten \u00f6ffnen NUR mit dieser Taste: Diese Kante l\u00e4sst sich mit der Maus gar nicht mehr \u00f6ffnen.',
       ignoreAltNote: 'Hinweis: Alt allein gedr\u00fcckt kann auch Vivaldis Men\u00fc \u00f6ffnen. Strg oder Umschalt vermeiden das.',
       ignoreReleaseMs: 'Nach dem Loslassen weiter ignorieren',
+      downloads: 'Downloads',
+      downloadsHint: 'Zeigt die Kante, an der Vivaldi Downloads anzeigt (das Panel oder eine Leiste mit Download-Knopf). Ob sich das Download-Panel bzw. -Popup selbst \u00f6ffnet, entscheidet Vivaldi: Einstellungen \u2192 Downloads \u2192 \u201eDownloads automatisch anzeigen\u201c. Maus auf die Leiste bewegen oder in die Seite klicken beendet das vorzeitig.',
+      dlShowOnStart: 'Beim Start eines Downloads einblenden',
+      dlKeepWhileRunning: 'W\u00e4hrend des Downloads eingeblendet lassen',
+      dlHideAfterMs: 'Ausblenden nach Abschluss',
+      dlShowOnFinish: 'Nach Abschluss kurz einblenden',
       ignoreReleaseHint: 'Nach dem Loslassen der Taste bleiben die Ausl\u00f6sezonen noch so lange aus dem Weg (0 = sofort). Kommen sie zur\u00fcck, \u00f6ffnet eine ruhende Maus nichts \u2013 erst bewegen. Nicht nach einem kurzen Tastenk\u00fcrzel mit derselben Taste.',
       statusIgnore: 'ignorieren',
       statusShow: 'ein', statusHide: 'aus', statusOff: 'Aus', statusNoBar: 'In diesem Fenster keine Leiste',
@@ -689,6 +708,7 @@
   function pageButtonDown() { return pageMouse.down && Date.now() - pageMouse.at < TIMING.DRAG_HOLD_MS; }
 
   function onPageClick(down, x, y) {
+    announcePresence('page click');
     pageMouse.down = down;
     pageMouse.at = Date.now();
     if (down && x != null && y != null) {
@@ -932,6 +952,8 @@
     if (s.ignoreModifier === 'meta' && detectPlatform() === 'win') s.ignoreModifier = 'none';
     s.ignorePerEdge = typeof raw.ignorePerEdge === 'boolean' ? raw.ignorePerEdge : DEFAULTS.ignorePerEdge;
     s.ignoreReleaseMs = clampNumber(raw.ignoreReleaseMs, LIMITS.ignoreRelease, DEFAULTS.ignoreReleaseMs);
+    s.dlHideAfterMs = clampNumber(raw.dlHideAfterMs, LIMITS.dlHide, DEFAULTS.dlHideAfterMs);
+    for (const k of ['dlShowOnStart', 'dlKeepWhileRunning', 'dlShowOnFinish']) s[k] = typeof raw[k] === 'boolean' ? raw[k] : DEFAULTS[k];
     // Appearance. Older versions: animationMs/tileGap/tileRadius were global and
     // opacity/blur lived per edge (0.4) or globally as barOpacity/barBlur (0.3).
     const rl = raw.look || {};
@@ -1673,7 +1695,7 @@
    */
   function maybeAnnouncePanel(el, grewBy) {
     if (grewBy < 40) return;
-    const zone = ZONES.find(z => (z.edge === 'left' || z.edge === 'right') && z.els.includes(el));
+    const zone = ZONES.find(z => (z.edge === 'left' || z.edge === 'right') && z.els.some(b => b === el || b.contains(el)));
     if (!zone || zone.state !== 'idle' || !canUse(zone)) return;
     openZone(zone, 'a panel opened');
     hold(zone, 'notify', TIMING.PANEL_NOTIFY_MS);
@@ -1689,6 +1711,17 @@
       const r = el.getBoundingClientRect();
       if (!roSizes.has(el) && (r.width < 2 || r.height < 2)) roSizes.set(el, { width: 0, height: 0 });
       resizeObserver.observe(el);
+    }
+    // A panel floating over the page (Vivaldi's "panel as overlay") opens without making the
+    // panel container wider – watch the panel itself too.
+    for (const el of next) {
+      for (const inner of el.querySelectorAll ? el.querySelectorAll('.panel-group') : []) {
+        if (observedBars.has(inner)) continue;
+        const r = inner.getBoundingClientRect();
+        if (!roSizes.has(inner)) roSizes.set(inner, { width: r.width < 2 ? 0 : r.width, height: r.height });
+        resizeObserver.observe(inner);
+        observedBars.add(inner);
+      }
     }
     observedBars = next;
   }
@@ -1971,6 +2004,7 @@
     zone.strip?.classList.toggle('sah-open', open); // debug colours: armed = yellow, open = green
     layoutStrips();
     syncMacButtons();
+    if (zone.edge === 'top') queuePushOverlays();
   }
 
   function clearTimer(zone) {
@@ -2085,6 +2119,7 @@
     }
     clearTimer(zone);
     const wasOpen = zone.state === 'open' || zone.state === 'closing';
+    if (wasOpen) dismissDownloads(zone, why);
     zone.state = 'idle';
     zone.holdUntil = 0;
     zone.holdReason = '';
@@ -2160,6 +2195,8 @@
 
   function hold(zone, reason, ms) {
     const now = Date.now();
+    if (reason === 'notify' && zone.holdReason === 'notify' && zone.holdUntil > now + ms && !zone.notifyShorten) return;
+    zone.notifyShorten = false;
     zone.holdUntil = now + ms;
     zone.holdReason = reason;
     zone.holdStart = now;
@@ -2200,6 +2237,8 @@
         z.state = 'open';
       }
     }
+    // Popups can be added anywhere in the document (not only where we observe mutations).
+    if (zones.top && (zones.top.state === 'open' || zones.top.state === 'closing')) pushOverlays();
     if (!busy) { clearInterval(watchdog); watchdog = 0; }
   }
 
@@ -2271,7 +2310,68 @@
 
   let frameTimer = 0;
 
+  /** Is this point on the edge's bars (or its open tile)? */
+  function pointOnZone(zone, x, y) {
+    if (x == null || y == null) return false;
+    const inside = r => r && x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    if ((zone.state === 'open' || zone.state === 'closing') && inside(zone.tileGeom)) return true;
+    return zone.els.some(el => inside(el.getBoundingClientRect()));
+  }
+
+  /*
+   * Several Vivaldi windows (e.g. two side by side): leaving one over the shared edge
+   * looks like the window frame, so its bar would wait. The window the mouse arrives in
+   * tells the others right away – they close their bars as if the mouse left the window.
+   */
+  const windowsChannel = (() => { try { return new BroadcastChannel('better-autohide-windows'); } catch (err) { return null; } })();
+  const WINDOW_TAG = Math.random().toString(36).slice(2);
+  let pointerHere = false;
+  let lastPresenceAt = 0;
+
+  function announcePresence(why) {
+    if (!windowsChannel || (pointerHere && Date.now() - lastPresenceAt < 5000)) return;
+    if (Date.now() - lastPresenceAt < TIMING.WINDOW_PING_MS) return;
+    pointerHere = true;
+    lastPresenceAt = Date.now();
+    try { windowsChannel.postMessage({ type: 'pointer-here', tag: WINDOW_TAG }); } catch (err) { /* ignore */ }
+    log('mouse is in this window \u2013 told the other windows', why || '');
+  }
+
+  function onPointerInOtherWindow() {
+    pointerHere = false;
+    lastPresenceAt = 0;
+    const now = Date.now();
+    for (const z of ZONES) {
+      if (z.state === 'armed') { disarm(z); continue; }
+      if (z.state === 'idle' || z.holdReason === 'notify') continue;
+      if (z.holdReason === 'drag' && z.holdUntil > now) continue;   // dragging a tab over to the other window
+      if (isTyping(z)) continue;
+      z.holdUntil = 0;
+      z.holdReason = '';
+      if (settings.closeOnWindowLeave) closeZone(z, true, 'mouse is in another Vivaldi window', true);
+      else requestClose(z, settings.zones[z.edge].closeDelay, 'mouse is in another Vivaldi window');
+    }
+  }
+  if (windowsChannel) {
+    windowsChannel.onmessage = e => {
+      if (e.data && e.data.type === 'pointer-here' && e.data.tag !== WINDOW_TAG && state.active) onPointerInOtherWindow();
+    };
+  }
+
+  /** After a focus change nobody can tell which keys/buttons are still down – forget them. */
+  function forgetInputState(why) {
+    let changed = false;
+    for (const k of MODIFIERS) {
+      const st = keyState[k];
+      if (st.held || st.releasedAt) changed = true;
+      st.held = false; st.used = false; st.releasedAt = 0;
+    }
+    if (pageMouse.down) { pageMouse.down = false; changed = true; }
+    if (changed) { log('keys and mouse buttons reset', why); updateIgnore(why); }
+  }
+
   function onEdgeExit(e, from) {
+    pointerHere = false;
     const edge = exitEdgeOf(e);
     if (isWall(edge)) {
       const zone = zones[edge];
@@ -2314,6 +2414,146 @@
       }
     }, TIMING.FRAME_GRACE_MS);
     log('pointer on the window border or outside \u2013 waiting', TIMING.FRAME_GRACE_MS, 'ms');
+  }
+
+  /* ── Downloads ─────────────────────────────────────────────────────────
+   * Vivaldi shows downloads in the Downloads panel or in a popup from a toolbar
+   * button, and opens them by itself if "Display Downloads Automatically" is on.
+   * We only make sure that edge is VISIBLE: shown when a download starts, kept
+   * while it runs, hidden a little after the last one finished. Moving the mouse
+   * onto it or clicking into the page ends that early ("dismissed").
+   */
+  const dl = { api: null, active: new Set(), dismissed: false };
+  const DOWNLOAD_CONTROL = '[name*="download" i], [title*="download" i], [aria-label*="download" i]';
+
+  /** The edge where downloads show: a toolbar with a Downloads button outside the panel, else the panel's edge. */
+  function downloadsZone() {
+    const usable = ZONES.filter(z => canUse(z) && z.els.length);
+    const panelZone = usable.find(z => z.els.some(el => el.id === 'panels-container' || (el.querySelector && el.querySelector('#panels-container'))));
+    const buttonZone = usable.find(z => z !== panelZone && z.els.some(el => el.querySelector && el.querySelector(DOWNLOAD_CONTROL)));
+    return buttonZone || panelZone || null;
+  }
+
+  function showDownloads(why, ms) {
+    const z = downloadsZone();
+    if (!z || dl.dismissed) return;
+    if ((z.state === 'open' || z.state === 'closing') && z.holdReason !== 'notify' && z.pointerInside) return;   // the user is on it
+    if (z.state !== 'open') openZone(z, why);
+    hold(z, 'notify', ms);
+    log(z.edge, 'downloads: shown', why, `${Math.round(ms / 1000)} s`);
+  }
+
+  function onDownloadCreated(item) {
+    if (!item || (item.state && item.state !== 'in_progress')) return;
+    if (!dl.active.size) dl.dismissed = false;   // a new round of downloads
+    dl.active.add(item.id);
+    if (settings.dlShowOnStart) showDownloads('download started', settings.dlKeepWhileRunning ? TIMING.DL_KEEP_MAX_MS : TIMING.PANEL_NOTIFY_MS);
+  }
+
+  function onDownloadChanged(delta) {
+    const st = delta && delta.state && delta.state.current;
+    if (!st || st === 'in_progress' || !dl.active.delete(delta.id) || dl.active.size) return;
+    // The last running download finished (or failed / was cancelled).
+    const z = downloadsZone();
+    const wasDismissed = dl.dismissed;
+    dl.dismissed = false;
+    if (!z) return;
+    const ms = settings.dlHideAfterMs;
+    if (z.holdReason === 'notify' && (z.state === 'open' || z.state === 'closing')) {
+      z.notifyShorten = true;
+      if (ms > 0) hold(z, 'notify', ms);
+      else { releaseHold(z); evaluate(z); }
+      log(z.edge, 'downloads: finished, hiding in', ms, 'ms');
+    } else if (settings.dlShowOnFinish && (z.state === 'idle' || z.state === 'armed') && (wasDismissed || !settings.dlKeepWhileRunning || !settings.dlShowOnStart)) {
+      showDownloads('download finished', ms || TIMING.PANEL_NOTIFY_MS);
+    }
+  }
+
+  /** The user dealt with the shown downloads edge (mouse on and off it, page click) → normal behaviour. */
+  function dismissDownloads(zone, why) {
+    if (!dl.active.size || dl.dismissed || zone !== downloadsZone()) return;
+    dl.dismissed = true;
+    log(zone.edge, 'downloads: dismissed', why);
+  }
+
+  function wireDownloads() {
+    let api = null;
+    try { api = window.chrome && chrome.downloads && chrome.downloads.onCreated ? chrome.downloads : null; } catch (err) { api = null; }
+    if (!api) return;
+    dl.api = api;
+    try {
+      api.onCreated.addListener(onDownloadCreated);
+      api.onChanged.addListener(onDownloadChanged);
+    } catch (err) { dl.api = null; log('downloads API unavailable', String(err)); }
+  }
+
+  /* ── Popups at the top (e.g. the Tab Button / Ctrl+Shift+A) ────────────
+   * A popup whose anchor sits in the hidden top bar appears at the very top of the
+   * window. While our floating top bar is open it would sit on top of it → move such
+   * popups below the bar (CSS translate via data-sah-push), back when it closes.
+   */
+  const POPUP_CANDIDATES = '[role="dialog"], [role="menu"], [role="listbox"], .popup, [class*="popup" i], [class*="dropdown" i], .quick-command-container';
+  let pushQueued = false;
+
+  function queuePushOverlays() {
+    if (pushQueued) return;
+    pushQueued = true;
+    requestAnimationFrame(() => { pushQueued = false; pushOverlays(); });
+  }
+
+  function pushOverlays() {
+    const z = zones.top;
+    const open = z && (z.state === 'open' || z.state === 'closing') && z.tileGeom && state.active;
+    const pushed = document.querySelectorAll('[data-sah-push]');
+    if (!open) {
+      for (const el of pushed) { el.removeAttribute('data-sah-push'); el.style.removeProperty('--sah-push-y'); }
+      return;
+    }
+    const g = z.tileGeom;
+    const below = g.bottom + lookOf('top').gap;
+    const seen = new Set();
+    for (const el of document.querySelectorAll(POPUP_CANDIDATES)) {
+      if (seen.has(el) || el.closest('[class*="sah-"], [data-sah-zone]') || ZONES.some(q => q.els.some(b => b.contains(el)))) continue;
+      // Only the outermost popup element counts.
+      let top = el;
+      for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) if (p.matches(POPUP_CANDIDATES)) top = p;
+      if (seen.has(top)) continue;
+      seen.add(top);
+      const cs = getComputedStyle(top);
+      if ((cs.position !== 'fixed' && cs.position !== 'absolute') || cs.display === 'none' || cs.visibility === 'hidden') continue;
+      const current = parseFloat(top.style.getPropertyValue('--sah-push-y')) || 0;
+      const r = top.getBoundingClientRect();
+      const ownTop = r.top - current;   // where it would be without our push
+      if (r.width < 40 || r.height < 20 || r.right <= g.left || r.left >= g.right) continue;
+      // Starts at the top edge of the open bar (or above) → anchored to the hidden bar, not to a button on it.
+      if (ownTop > g.top + 8) continue;
+      top.setAttribute('data-sah-push', '');
+      top.style.setProperty('--sah-push-y', `${Math.ceil(below - ownTop)}px`);
+    }
+    for (const el of pushed) if (!seen.has(el)) { el.removeAttribute('data-sah-push'); el.style.removeProperty('--sah-push-y'); }
+  }
+
+  /* ── Diagnosis: what is on screen (popups, overlays) a few seconds from now ── */
+  function snapshot(seconds = 5) {
+    setTimeout(() => {
+      const out = [];
+      for (const el of document.querySelectorAll('body *')) {
+        if (out.length >= 80) break;
+        const cs = getComputedStyle(el);
+        if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 40 || r.height < 20 || cs.display === 'none' || cs.visibility === 'hidden') continue;
+        const path = [];
+        for (let n = el; n && n !== document.body && path.length < 4; n = n.parentElement) {
+          path.unshift(n.tagName.toLowerCase() + (n.id ? `#${n.id}` : '') + (typeof n.className === 'string' && n.className ? '.' + n.className.trim().split(/\s+/).slice(0, 3).join('.') : ''));
+        }
+        out.push({ path: path.join(' > '), role: el.getAttribute('role'), rect: [r.left, r.top, r.width, r.height].map(Math.round), z: cs.zIndex,
+          inBar: ZONES.filter(q => q.els.some(b => b.contains(el))).map(q => q.edge).join(',') });
+      }
+      window.__betterAutoHideSnapshot = JSON.stringify({ version: VERSION, at: new Date().toISOString(), edges: Object.fromEntries(ZONES.map(q => [q.edge, q.state])), elements: out }, null, 1);
+      console.log('[BetterAutoHide] snapshot ready: copy(window.__betterAutoHideSnapshot)');
+    }, seconds * 1000);
+    return `Open the popup now – snapshot in ${seconds} s, then run copy(window.__betterAutoHideSnapshot)`;
   }
 
   /* ── Leaving the window (monitor switch) ─────────────────────────────── */
@@ -2362,6 +2602,7 @@
     // Mouse is back in the UI after a menu closed / button released → release holds.
     document.addEventListener('pointermove', e => {
       noteKeys(e);   // ignore key: notice its release anywhere in the UI
+      if (!pointerHere) announcePresence('mouse moved here');
       if (!e.buttons && pageMouse.down && e.target && e.target.tagName !== 'WEBVIEW') { pageMouse.down = false; updateIgnore('mouse back in the UI'); }
       const now = Date.now();
       if (e.movementX || e.movementY) {          // real movement (not a synthetic layout-change event)
@@ -2403,13 +2644,19 @@
       const to = zoneOf(e.relatedTarget);
       if (to === from) return;                                   // still inside the same bar
       from.pointerInside = false;
-      if (from.holdReason === 'notify') { from.holdUntil = 0; from.holdReason = ''; }
+      if (from.holdReason === 'notify') { from.holdUntil = 0; from.holdReason = ''; dismissDownloads(from, 'mouse left it'); }
       if (e.buttons) { hold(from, 'drag', TIMING.DRAG_HOLD_MS); return; }
       if (!e.relatedTarget) {
-        // "Left the document" in the middle of the window = the pointer is on a window-drag
-        // area of this very bar (Windows treats those as outside). It is still on the bar.
-        hold(from, 'nc', settings.staleHoverMs || TIMING.NC_HOLD_FALLBACK_MS);
-        log(from.edge, 'pointer on a window-drag area – still on the bar');
+        // "Left the document" in the middle of the window. Still over the bar = a window-drag
+        // area of this very bar (Windows treats those as outside) → it is still on the bar.
+        // Anywhere else (macOS reports moving into the web page or another window like this)
+        // it really left.
+        if (pointOnZone(from, e.clientX, e.clientY)) {
+          hold(from, 'nc', settings.staleHoverMs || TIMING.NC_HOLD_FALLBACK_MS);
+          log(from.edge, 'pointer on a window-drag area – still on the bar');
+          return;
+        }
+        requestClose(from, settings.zones[from.edge].closeDelay, 'mouse left (to the page or another window)');
         return;
       }
       requestClose(from, settings.zones[from.edge].closeDelay, 'mouse left');
@@ -2447,6 +2694,8 @@
     window.addEventListener('blur', () => {
       setTimeout(() => {
         if (document.hasFocus()) return;
+        // Keys released in another app (Alt+Tab, Ctrl+arrow for macOS Spaces …) are never reported here.
+        forgetInputState('window lost focus');
         for (const z of ZONES) {
           if (z.state === 'armed') { disarm(z); continue; }
           if (z.state === 'idle' || !settings.closeOnWindowLeave) continue;
@@ -2459,10 +2708,11 @@
     });
 
     document.addEventListener('visibilitychange', () => { if (document.hidden) closeAll(true, 'window hidden'); else reassertMacButtonsSoon('window visible'); });
-    window.addEventListener('focus', () => reassertMacButtonsSoon('window focused'));
+    window.addEventListener('focus', () => { forgetInputState('window got focus'); reassertMacButtonsSoon('window focused'); });
     window.addEventListener('blur', () => reassertMacButtonsSoon('window lost focus'));
     setInterval(() => reassertMacButtons('periodic'), TIMING.MAC_BUTTONS_REASSERT_MS);
     wireVivaldiEvents();
+    wireDownloads();
 
     document.addEventListener('focusin', e => {
       focusAt = Date.now();
@@ -2539,6 +2789,7 @@
         if (layout) break;
       }
       if (layout) queueScan('DOM changed');
+      if (zones.top && zones.top.state !== 'idle') queuePushOverlays();   // a popup appeared while the top bar is open
       queueSettingsSync();
     }).observe(root, { childList: true, subtree: true });
 
@@ -2857,6 +3108,16 @@
       h('div', { class: 'sah-row' }, h('label', { text: t('macButtonsPosition') }), macPosSelect),
       h('small', { class: 'sah-hint sah-block', text: t('macButtonsPositionHint') }));
     bind(() => { macButtonsRow.hidden = PLATFORM !== 'mac'; });
+    // Downloads (only if Vivaldi gives us its downloads API).
+    const dlGroup = h('div', { class: 'sah-group sah-downloads' },
+      h('h3', { text: t('downloads') }),
+      h('small', { class: 'sah-hint sah-block', text: t('downloadsHint') }),
+      checkboxRow(t('dlShowOnStart'), () => settings.dlShowOnStart, setKey('dlShowOnStart'), bind),
+      checkboxRow(t('dlKeepWhileRunning'), () => settings.dlKeepWhileRunning, setKey('dlKeepWhileRunning'), bind),
+      rangeRow(t('dlHideAfterMs'), 'ms', LIMITS.dlHide, parseDuration, () => settings.dlHideAfterMs, setKey('dlHideAfterMs'), bind, ''),
+      checkboxRow(t('dlShowOnFinish'), () => settings.dlShowOnFinish, setKey('dlShowOnFinish'), bind));
+    bind(() => { dlGroup.hidden = !dl.api; });
+
     // Sync & backup.
     const syncRow = h('div', { class: 'sah-sync' },
       checkboxRow(t('syncWithVivaldi'), () => settings.syncWithVivaldi, v => { update(st => { st.syncWithVivaldi = v; }); if (v) syncPull('switched on'); }, bind),
@@ -2922,6 +3183,7 @@
         h('p', { class: 'sah-hint-line', text: t('lookPerEdgeHint') }),
         perEdgeNote,
         globalLook),
+      dlGroup,
       h('div', { class: 'sah-group' },
         h('h3', { text: t('syncBackup') }),
         syncRow,
@@ -3058,6 +3320,8 @@
       merge(s, patch);
     }),
     debug: (on = true) => update(s => { s.debug = !!on; }),
+    /** Diagnosis: lists popups/overlays on screen N seconds from now (open the popup in between). */
+    snapshot,
     /** JSON of the shareable settings (same as "Export to file"). */
     exportSettings,
     /** Takes what exportSettings() returned. */
@@ -3077,6 +3341,8 @@
       layout: layoutReport(),
       settings,
       sync: { available: !!syncStorage, savedAt: getSavedAt(), ...syncState },
+      downloads: { api: !!dl.api, running: dl.active.size, dismissed: dl.dismissed, edge: (downloadsZone() || {}).edge || null },
+      vivaldiEvents: { keyboard: keyboardApiSeen },
       macButtons: { api: !!macButtons.orig, vivaldiWants: macButtons.wanted, applied: macButtons.applied, hidden: macButtons.hidden, autoHidePreset: autoHideMacPosition(), vivaldiCalls: macButtons.calls.slice(), reasserts: macButtons.reasserts },
       trace,
     }, null, 1),

@@ -96,6 +96,10 @@ html[data-sah-right="open"]  .sah-tile[data-sah-tile="right"] { pointer-events: 
 html[data-sah-active][data-sah-measuring] :is([data-sah-zone], .sah-tile) { transform: none !important; }
 html[data-sah-notransition] :is([data-sah-zone], .sah-tile) { transition: none !important; }
 
+/* A popup at the top of the window (anchored to the hidden top bar, e.g. the Tab Button)
+   moves below the floating top bar while that is open. */
+[data-sah-push] { translate: 0 var(--sah-push-y, 0px) !important; transition: translate var(--sah-anim) ease-out; }
+
 /* ── Trigger strips ───────────────────────────────────────────────────── */
 
 .sah-strip {
@@ -263,7 +267,7 @@ html[data-sah-debug][data-sah-active] [data-sah-zone] { outline: 1px dashed rgba
 .sah-key:focus-visible { outline: 2px solid var(--sah-accent); outline-offset: 2px; }
 .sah-note[hidden], .sah-require[hidden] { display: none; }
 .sah-require { margin: 2px 0 8px calc(10.5em + 12px); }
-.sah-mac-only[hidden], .sah-sync[hidden], .sah-ignore-global[hidden], .sah-edge-ignore[hidden], .sah-ignore-release[hidden] { display: none; }
+.sah-mac-only[hidden], .sah-sync[hidden], .sah-downloads[hidden], .sah-ignore-global[hidden], .sah-edge-ignore[hidden], .sah-ignore-release[hidden] { display: none; }
 .sah-warn { color: #e5a000; }
 .sah-warn[hidden] { display: none; }
 .sah-backup-msg:empty { display: none; }

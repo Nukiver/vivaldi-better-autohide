@@ -64,6 +64,32 @@ settings warn, more strongly if toolbars open *only* with that key), both keys h
 or the instant key during the release delay. On Windows and Linux, Alt pressed on
 its own can also open Vivaldi's menu; Ctrl or Shift avoid that.
 
+**What happens when I download something?**
+The mod shows the edge where Vivaldi shows downloads: the panel edge, or the
+toolbar where you put a Downloads button. Whether the Downloads panel or popup
+itself opens is Vivaldi's choice (*Settings → Downloads → Display Downloads
+Automatically*). In *Downloads* (mod settings):
+
+- *Show it when a download starts* (on)
+- *Keep it shown while downloading* (on, at most 30 minutes)
+- *Hide after the download finished* (3 s; the bar's own close delay follows)
+- *Show it briefly when a download finished* (on): if you dismissed it meanwhile.
+
+Moving the mouse onto that edge and away, or clicking into the page, ends this
+early; the bar then behaves normally. The section only shows up if Vivaldi gives
+the mod its downloads interface.
+
+**Two Vivaldi windows side by side: a bar stays open when I move to the other window.**
+Fixed in 0.8.11. The window the mouse moves into now tells the other one, which
+closes its bar right away. On macOS, moving from a bar into the page or another
+window also no longer counts as "still on the bar".
+
+**A popup at the top (e.g. Ctrl+Shift+A / the Tab Button) is covered by the open top bar.**
+Popups that start at the top edge of the window move below the floating top bar
+while it is open. If one doesn't: run `BetterAutoHide.snapshot(5)` in the UI
+console, open the popup within 5 seconds, then `copy(window.__betterAutoHideSnapshot)`
+and attach the result to an issue.
+
 **Do my settings sync between computers?**
 With *Sync these settings between devices with Vivaldi Sync* on (default), they
 ride along with Vivaldi Sync as extension data. The newest change wins. The sync

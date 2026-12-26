@@ -54,6 +54,12 @@
       windowPrivate: { setControlButtonsPosition: window.__rawSetCBP },
       tabsPrivate: { onWebviewClickCheck, onKeyboardChanged },
     };
+    // chrome.downloads, as Vivaldi's UI has it: tests start/finish downloads by hand.
+    const onCreated = evt(), onChanged = evt();
+    window.chrome = window.chrome || {};
+    window.chrome.downloads = { onCreated, onChanged };
+    window.__dlStart = id => onCreated.fire({ id, state: 'in_progress' });
+    window.__dlEnd = (id, state = 'complete') => onChanged.fire({ id, state: { previous: 'in_progress', current: state } });
   </script>
 </head>
 <body>
