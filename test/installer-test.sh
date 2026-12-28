@@ -2,6 +2,7 @@
 # Tests install/install.sh against fake Vivaldi folder layouts (Linux and macOS).
 # Runs on Linux and macOS (bash 3.2+):   bash test/installer-test.sh
 # Uses the same bash it was started with (e.g. /bin/bash 3.2 on macOS).
+# The macOS auto-patch is tested everywhere, with a fake home folder and a fake launchctl.
 # As root on Linux it also tests the apt/pacman auto-patch hook.
 set -euo pipefail
 
@@ -80,6 +81,49 @@ echo "Errors"
 if "$SH" "$INSTALL" --quiet --path "$WORK/nothing-here" 2>/dev/null; then bad "missing Vivaldi must fail"; else ok "missing Vivaldi fails with a message"; fi
 check "--help works" "'$SH' '$INSTALL' --help | grep -q 'register-autopatch'"
 
+echo "Auto-patch and uninstall (macOS, simulated)"
+STUBS="$WORK/stubs"; MACHOME="$WORK/home"
+AGENT="$MACHOME/Library/LaunchAgents/io.github.vivaldi-smart-autohide.plist"
+VRES="Contents/Frameworks/Vivaldi Framework.framework/Versions/8.3.4191.47/Resources/vivaldi"
+USUAL="$MACHOME/Applications/Vivaldi.app"     # a place the installer looks in by itself
+OTHER="$WORK/other place/Vivaldi.app"         # one it only finds with --path
+mkdir -p "$STUBS" "$USUAL/$VRES" "$OTHER/$VRES"
+printf '#!/bin/sh\necho Darwin\n' > "$STUBS/uname"
+printf '#!/bin/sh\necho "$*" >> "%s/launchctl.log"\n' "$WORK" > "$STUBS/launchctl"
+chmod +x "$STUBS"/*
+printf '%s\n' "$ORIGINAL" | tee "$USUAL/$VRES/window.html" > "$OTHER/$VRES/window.html"
+# Always with --path, so a real Vivaldi on this computer is never touched.
+mac() { PATH="$STUBS:$PATH" HOME="$MACHOME" "$SH" "$INSTALL" --quiet "$@"; }
+patched() { grep -q 'smart-autohide -->' "$1/window.html"; }
+
+mac --path "$USUAL"
+mac --path "$OTHER" --register-autopatch
+check "LaunchAgent created"                          "[ -f '$AGENT' ]"
+mac --path "$USUAL" --uninstall
+check "uninstall keeps the auto-patch of another Vivaldi" "[ -f '$AGENT' ] && ! patched '$USUAL/$VRES'"
+(cd "$WORK/other place" && mac --path ./Vivaldi.app/ --uninstall)
+check "uninstall removes the mod and its auto-patch" "[ ! -f '$AGENT' ] && ! patched '$OTHER/$VRES'"
+check "LaunchAgent stopped"                          "tail -n 1 '$WORK/launchctl.log' | grep -q bootout"
+
+mac --path "$OTHER" --register-autopatch
+mac --path "$OTHER" --unregister-autopatch
+check "--unregister-autopatch alone keeps the mod"   "[ ! -f '$AGENT' ] && patched '$OTHER/$VRES'"
+mac --path "$USUAL" --unregister-autopatch
+check "--unregister-autopatch alone installs nothing" "! patched '$USUAL/$VRES'"
+
+mac --path "$OTHER" --register-autopatch
+mac --path "$WORK/other place" --uninstall
+check "uninstall with a parent folder removes it too" "[ ! -f '$AGENT' ] && ! patched '$OTHER/$VRES'"
+mac --path "$OTHER"
+
+# An auto-patch registered without --path covers the usual places.
+mac --path "$USUAL" --register-autopatch
+grep -v -e '--path' "$AGENT" > "$WORK/agent" && cat "$WORK/agent" > "$AGENT"
+mac --path "$OTHER" --uninstall
+check "uninstall elsewhere keeps the usual auto-patch" "[ -f '$AGENT' ] && ! patched '$OTHER/$VRES'"
+mac --path "$USUAL" --uninstall
+check "uninstall in a usual place removes it"        "[ ! -f '$AGENT' ] && ! patched '$USUAL/$VRES'"
+
 if [ "$(uname -s)" = Linux ] && [ "$(id -u)" -eq 0 ] && { command -v dpkg >/dev/null 2>&1 || command -v pacman >/dev/null 2>&1; }; then
   echo "Auto-patch hook (Linux, root)"
   mkdir -p "$WORK/opt2/vivaldi/resources/vivaldi" && printf '%s\n' "$ORIGINAL" > "$WORK/opt2/vivaldi/resources/vivaldi/window.html"
@@ -91,6 +135,27 @@ if [ "$(uname -s)" = Linux ] && [ "$(id -u)" -eq 0 ] && { command -v dpkg >/dev/
   check "hook keeps the installer options"   "grep -q -- '--no-settings-page' '$HOOK' && grep -q 'opt2/vivaldi' '$HOOK'"
   "$SH" "$INSTALL" --quiet --unregister-autopatch
   check "hook removed again"                 "[ ! -f '$HOOK' ]"
+  check "... and the mod kept"               "patched '$WORK/opt2/vivaldi/resources/vivaldi'"
+
+  SPACE="$WORK/opt 3/vivaldi"
+  mkdir -p "$SPACE/resources/vivaldi" && printf '%s\n' "$ORIGINAL" > "$SPACE/resources/vivaldi/window.html"
+  "$SH" "$INSTALL" --quiet --path "$SPACE" --register-autopatch 2>/dev/null
+  "$SH" "$INSTALL" --quiet --path "$WORK/opt2/vivaldi" --uninstall
+  check "uninstall keeps the hook of another Vivaldi" "[ -f '$HOOK' ] && ! patched '$WORK/opt2/vivaldi/resources/vivaldi'"
+  "$SH" "$INSTALL" --quiet --path "$SPACE" --uninstall
+  check "uninstall removes the mod and its hook" "[ ! -f '$HOOK' ] && ! patched '$SPACE/resources/vivaldi'"
+
+  # The same with pacman's file format, which is only written on Arch and Manjaro.
+  PAC=/etc/pacman.d/hooks/vivaldi-smart-autohide.hook
+  mkdir -p "$(dirname "$PAC")"
+  printf '[Action]\nExec = /bin/bash /x/install.sh --quiet\n' > "$PAC"
+  "$SH" "$INSTALL" --quiet --path "$SPACE" --uninstall
+  check "pacman: hook for the usual places kept" "[ -f '$PAC' ]"
+  printf '[Action]\nExec = /bin/bash /x/install.sh --quiet --path %s\n' "$(printf '%q' "$SPACE")" > "$PAC"
+  "$SH" "$INSTALL" --quiet --path "$WORK/opt2/vivaldi" --uninstall
+  check "pacman: hook of another Vivaldi kept" "[ -f '$PAC' ]"
+  "$SH" "$INSTALL" --quiet --path "$SPACE" --uninstall
+  check "pacman: own hook removed"             "[ ! -f '$PAC' ]"
 fi
 
 echo

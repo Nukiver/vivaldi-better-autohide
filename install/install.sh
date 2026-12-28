@@ -6,8 +6,8 @@
 #                                          (settings: right-click any screen edge)
 #   bash install.sh --path DIR             look for Vivaldi below DIR (unusual install location)
 #   bash install.sh --register-autopatch   re-apply automatically after every Vivaldi update
-#   bash install.sh --unregister-autopatch remove that again
-#   bash install.sh --uninstall            remove the mod (combine with --unregister-autopatch)
+#   bash install.sh --unregister-autopatch only remove that again (the mod itself stays installed)
+#   bash install.sh --uninstall            remove the mod and its auto-patch
 #   bash install.sh --quiet                only print errors (used by the auto-patch hooks)
 #
 # Linux:  Vivaldi lives in /opt/vivaldi (deb, rpm, AUR) → run with sudo.
@@ -52,6 +52,8 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# The auto-patch hook runs from another folder, so it needs the full path.
+[ -d "$custom" ] && custom="$(cd "$custom" && pwd)"
 
 for f in $FILES; do
   [ -f "$SRC/$f" ] || { warn "Missing mod file: $SRC/$f"; exit 1; }
@@ -61,8 +63,7 @@ done
 # Find Vivaldi
 # ---------------------------------------------------------------------------
 
-candidate_dirs() {
-  if [ -n "$custom" ]; then printf '%s\n' "$custom"; return; fi
+default_dirs() {
   if [ "$OS" = Darwin ]; then
     for app in /Applications/Vivaldi*.app "$HOME"/Applications/Vivaldi*.app; do
       [ -d "$app" ] && printf '%s\n' "$app"
@@ -80,6 +81,10 @@ candidate_dirs() {
     done
   fi
   return 0
+}
+
+candidate_dirs() {
+  if [ -n "$custom" ]; then printf '%s\n' "$custom"; else default_dirs; fi
 }
 
 targets=()
@@ -175,23 +180,86 @@ EOF
   fi
 }
 
+# Was the hook with the text $1 registered with "--path $2"?
+hook_has_path() {
+  local q x
+  q="$(printf '%q' "$2")"
+  x="$(xml_escape "$2")"
+  case "$1"$'\n' in
+    *" --path $q"$'\n'* | *" --path $q/"$'\n'*) return 0 ;;            # pacman, dnf
+    *" --path $q || true;"* | *" --path $q/ || true;"*) return 0 ;;    # apt
+    *"<string>--path</string><string>$x</string>"* | *"<string>--path</string><string>$x/</string>"*) return 0 ;;   # macOS
+  esac
+  return 1
+}
+
+# Would the hook file $1 bring the mod back into the Vivaldi that is being uninstalled?
+# A hook with --path only patches that folder, one without patches the usual places.
+hook_covers_targets() {
+  local hook t d
+  hook="$(cat "$1" 2>/dev/null)" || return 0
+  case "$hook" in
+    *" --path "* | *"<string>--path</string>"*)
+      [ -n "$custom" ] && hook_has_path "$hook" "$custom" && return 0
+      for t in ${targets[@]+"${targets[@]}"}; do
+        d="$(dirname "$t")"
+        while [ "$d" != / ] && [ "$d" != . ]; do
+          hook_has_path "$hook" "$d" && return 0
+          d="$(dirname "$d")"
+        done
+      done
+      ;;
+    *)
+      [ -z "$custom" ] && return 0
+      while IFS= read -r d; do
+        for t in ${targets[@]+"${targets[@]}"}; do
+          case "$t" in "$d"/*) return 0 ;; esac
+        done
+      done < <(default_dirs)
+      ;;
+  esac
+  return 1
+}
+
+# unregister_autopatch all    whatever it patches (--unregister-autopatch)
+# unregister_autopatch ours   only if it would undo this --uninstall
 unregister_autopatch() {
-  if [ "$OS" = Darwin ]; then
-    launchctl bootout "gui/$(id -u)/$MAC_LABEL" >/dev/null 2>&1 || launchctl unload "$MAC_AGENT" >/dev/null 2>&1 || true
-    rm -f "$MAC_AGENT"
-    say "Auto-patch removed."
-    return
-  fi
-  local found=0
-  for f in "$APT_HOOK" "$PACMAN_HOOK" "$DNF_HOOK"; do
-    if [ -f "$f" ]; then need_root; rm -f "$f"; found=1; say "Removed $f"; fi
+  local found=0 f files
+  if [ "$OS" = Darwin ]; then files=("$MAC_AGENT"); else files=("$APT_HOOK" "$PACMAN_HOOK" "$DNF_HOOK"); fi
+  for f in "${files[@]}"; do
+    [ -f "$f" ] || continue
+    found=1
+    if [ "$1" = ours ] && ! hook_covers_targets "$f"; then
+      say "Auto-patch kept, it belongs to another Vivaldi folder: $f"
+      say "(To remove it as well: --unregister-autopatch)"
+      continue
+    fi
+    if [ "$OS" = Darwin ]; then
+      # With sudo, the agent still belongs to the user who called sudo.
+      launchctl bootout "gui/${SUDO_UID:-$(id -u)}/$MAC_LABEL" >/dev/null 2>&1 || launchctl unload "$f" >/dev/null 2>&1 || true
+    else
+      need_root
+    fi
+    rm -f "$f"
+    say "Auto-patch removed: $f"
   done
-  [ $found -eq 1 ] || say "No auto-patch hook found."
+  if [ $found -eq 0 ] && [ "$1" = all ]; then say "No auto-patch found."; fi
 }
 
 # ---------------------------------------------------------------------------
 # Patch / unpatch
 # ---------------------------------------------------------------------------
+
+if [ $unregister -eq 1 ] && [ $uninstall -eq 0 ]; then
+  unregister_autopatch all
+  say "The mod itself was not touched. If it is installed, it stays until the next Vivaldi update."
+  exit 0
+fi
+
+# First the hook, then the mod: otherwise the next Vivaldi update would bring the mod back.
+if [ $uninstall -eq 1 ]; then
+  if [ $unregister -eq 1 ]; then unregister_autopatch all; else unregister_autopatch ours; fi
+fi
 
 if [ ${#targets[@]} -eq 0 ]; then
   if [ $register -eq 0 ] && [ $unregister -eq 0 ]; then
@@ -254,7 +322,6 @@ for wh in ${targets[@]+"${targets[@]}"}; do
 done
 
 [ $register -eq 1 ] && [ $uninstall -eq 0 ] && register_autopatch
-[ $unregister -eq 1 ] && unregister_autopatch
 
 if [ $quiet -eq 0 ] && [ ${#targets[@]} -gt 0 ]; then
   if pgrep -x vivaldi-bin >/dev/null 2>&1 || pgrep -x Vivaldi >/dev/null 2>&1; then
@@ -270,7 +337,7 @@ if [ $quiet -eq 0 ] && [ ${#targets[@]} -gt 0 ]; then
       say "The Better Auto-Hide settings appear right below it (or right-click any screen edge)."
     fi
     if [ "$OS" = Darwin ]; then
-      say "macOS: if Vivaldi's built-in updater complains, run --uninstall, update, then install again."
+      say "macOS: if Vivaldi's built-in updater complains, run --uninstall, update, then install again (also with --register-autopatch, if you use it)."
     fi
   fi
 fi
