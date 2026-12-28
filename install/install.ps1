@@ -29,14 +29,16 @@
     screen edge. Remembered by -RegisterAutoPatch.
 
 .PARAMETER Uninstall
-    Removes the injected lines and the mod files from every version folder.
+    Removes the injected lines and the mod files from every version folder,
+    and the scheduled task of -RegisterAutoPatch, which would bring them back.
+    With -VivaldiPath, a task that patches another folder is kept.
 
 .PARAMETER RegisterAutoPatch
     Creates a scheduled task (current user, no admin) that re-applies the
     patch at logon and every 2 hours, so Vivaldi updates do not remove the mod.
 
 .PARAMETER UnregisterAutoPatch
-    Removes that scheduled task again.
+    Only removes that scheduled task again. The mod itself stays installed.
 
 .PARAMETER Quiet
     No output (used by the scheduled task).
@@ -50,7 +52,7 @@
 .EXAMPLE
     .\install.ps1 -VivaldiPath "D:\Vivaldi Standalone\Application"
 .EXAMPLE
-    .\install.ps1 -Uninstall -UnregisterAutoPatch
+    .\install.ps1 -Uninstall
 #>
 [CmdletBinding()]
 param(
@@ -83,11 +85,7 @@ function Say([string]$Text, [string]$Color = 'Gray') {
     if (-not $Quiet) { Write-Host $Text -ForegroundColor $Color }
 }
 
-function Get-VivaldiAppDirs {
-    if ($VivaldiPath) {
-        if (-not (Test-Path -LiteralPath $VivaldiPath)) { throw "Folder not found: $VivaldiPath" }
-        return @((Resolve-Path -LiteralPath $VivaldiPath).Path)
-    }
+function Get-DefaultAppDirs {
     $dirs = New-Object System.Collections.Generic.List[string]
     foreach ($base in @($env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
         if ($base) { $dirs.Add((Join-Path $base 'Vivaldi\Application')) }
@@ -101,6 +99,14 @@ function Get-VivaldiAppDirs {
         } catch { }
     }
     return @($dirs | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { (Resolve-Path -LiteralPath $_).Path } | Select-Object -Unique)
+}
+
+function Get-VivaldiAppDirs {
+    if ($VivaldiPath) {
+        if (-not (Test-Path -LiteralPath $VivaldiPath)) { throw "Folder not found: $VivaldiPath" }
+        return @((Resolve-Path -LiteralPath $VivaldiPath).Path)
+    }
+    return @(Get-DefaultAppDirs)
 }
 
 function Get-WindowHtmlFiles([string]$AppDir) {
@@ -209,17 +215,49 @@ function Register-AutoPatchTask {
 
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($atLogon, $every2h) `
         -Settings $settings -Principal $principal -Force `
-        -Description 'Re-applies Better Auto-Hide after Vivaldi updates. Created by install.ps1 - remove with install.ps1 -UnregisterAutoPatch.' | Out-Null
+        -Description 'Re-applies Better Auto-Hide after Vivaldi updates. Created by install.ps1 - remove with install.ps1 -UnregisterAutoPatch (only this task) or -Uninstall (the mod, too).' | Out-Null
     Say "Scheduled task '$TaskName' registered (at logon + every 2 hours)." 'Green'
     Say "Keep this folder where it is - the task runs: $PSCommandPath"
 }
 
-function Unregister-AutoPatchTask {
-    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-        Say "Scheduled task '$TaskName' removed." 'Green'
-    } else {
-        Say "No scheduled task '$TaskName' found."
+function Get-ComparablePath([string]$Path) {
+    if (Test-Path -LiteralPath $Path) { $Path = (Resolve-Path -LiteralPath $Path).Path }
+    return $Path.TrimEnd('\', '/')
+}
+
+# Would the task bring the mod back into the Vivaldi that is being uninstalled?
+# A task with -VivaldiPath only patches that folder, one without patches the usual places.
+function Test-TaskCoversUs($Task) {
+    $taskArgs = [string]@($Task.Actions)[0].Arguments
+    $taskHasPath = $taskArgs -match '-VivaldiPath "([^"]*)"'
+    if ($taskHasPath) { $taskDirs = @($Matches[1]) }
+    elseif (-not $VivaldiPath) { return $true }
+    else { $taskDirs = @(Get-DefaultAppDirs) }
+    if ($VivaldiPath) { $ourDirs = @($VivaldiPath) } else { $ourDirs = @(Get-DefaultAppDirs) }
+    $ourDirs = @($ourDirs | ForEach-Object { Get-ComparablePath $_ })
+    foreach ($d in $taskDirs) {
+        if ($ourDirs -contains (Get-ComparablePath $d)) { return $true }
+    }
+    return $false
+}
+
+# -OnlyOurs: keep a task that patches another Vivaldi folder. Returns $false if removing it failed.
+function Unregister-AutoPatchTask([switch]$OnlyOurs) {
+    try {
+        $task = @(Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)
+        if ($task.Count -eq 0) {
+            if (-not $OnlyOurs) { Say "No scheduled task '$TaskName' found." }
+        } elseif ($OnlyOurs -and -not (Test-TaskCoversUs $task[0])) {
+            Say "Scheduled task '$TaskName' kept, it belongs to another Vivaldi folder."
+            Say '(To remove it as well: -UnregisterAutoPatch)'
+        } else {
+            Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+            Say "Scheduled task '$TaskName' removed." 'Green'
+        }
+        return $true
+    } catch {
+        Say "Could not remove the scheduled task: $($_.Exception.Message)" 'Yellow'
+        return $false
     }
 }
 
@@ -228,6 +266,20 @@ function Unregister-AutoPatchTask {
 Say ''
 Say 'Better Auto-Hide for Vivaldi' 'Cyan'
 Say '---------------------------' 'Cyan'
+
+if ($UnregisterAutoPatch -and -not $Uninstall) {
+    $ok = Unregister-AutoPatchTask
+    Say 'The mod itself was not touched. If it is installed, it stays until the next Vivaldi update.'
+    if ($ok) { exit 0 } else { exit 1 }
+}
+
+$count = 0
+$failed = 0
+
+# First the task, then the mod: otherwise the task would bring the mod back.
+if ($Uninstall) {
+    if (-not (Unregister-AutoPatchTask -OnlyOurs:(-not $UnregisterAutoPatch))) { $failed++ }
+}
 
 if (-not $Uninstall) {
     foreach ($f in $ModFiles) {
@@ -242,8 +294,6 @@ if ($appDirs.Count -eq 0) {
     throw 'Vivaldi was not found. Use -VivaldiPath "<folder containing vivaldi.exe>".'
 }
 
-$count = 0
-$failed = 0
 foreach ($appDir in $appDirs) {
     foreach ($wh in @(Get-WindowHtmlFiles $appDir)) {
         $version = Split-Path -Leaf (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $wh)))
@@ -269,9 +319,6 @@ if ($count -eq 0 -and $failed -eq 0) {
 
 if ($RegisterAutoPatch -and -not $Uninstall) {
     try { Register-AutoPatchTask } catch { Say "Could not register the scheduled task: $($_.Exception.Message)" 'Yellow' }
-}
-if ($UnregisterAutoPatch) {
-    try { Unregister-AutoPatchTask } catch { Say "Could not remove the scheduled task: $($_.Exception.Message)" 'Yellow' }
 }
 
 if (Get-Process -Name 'vivaldi' -ErrorAction SilentlyContinue) {

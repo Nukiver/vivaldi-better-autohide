@@ -28,6 +28,12 @@ function Count-Marker([string]$Path) {
     return @(Get-Content -LiteralPath $Path | Where-Object { $_ -like '*<!-- smart-autohide -->*' }).Count
 }
 
+function Test-Task {
+    return [bool](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)
+}
+
+$realLocalAppData = $env:LOCALAPPDATA
+$cleanTask = $false
 $original = "<!-- Vivaldi window document -->`r`n<!DOCTYPE html>`r`n<html>`r`n<head>`r`n  <meta charset=`"utf-8`">`r`n</head>`r`n<body>`r`n</body>`r`n</html>`r`n"
 
 try {
@@ -78,10 +84,42 @@ try {
     Check 'original restored exactly' ([System.IO.File]::ReadAllText($wh) -eq $original)
     Check 'mod files removed' (-not (Test-Path (Join-Path $dir 'smart-autohide.js')) -and -not (Test-Path (Join-Path $dir 'smart-autohide.config.js')))
 
+    # The task name is fixed, so this part would replace a real one. CI never has one.
+    $task = 'Vivaldi Smart Auto-Hide re-patch'
+    if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) {
+        Write-Host "Auto-patch task: SKIPPED, this computer has a real one"
+    } else {
+        Write-Host "Auto-patch task and uninstall"
+        $cleanTask = $true
+        Check 'register succeeds' ((Invoke-Installer @('-VivaldiPath', $app, '-RegisterAutoPatch')) -eq 0)
+        Check 'task created' (Test-Task)
+        Check 'uninstall of another Vivaldi succeeds' ((Invoke-Installer @('-VivaldiPath', $oneApp, '-Uninstall')) -eq 0)
+        Check 'its mod is gone, the task is kept' (((Count-Marker $oneHtml) -eq 0) -and (Test-Task))
+        Check 'uninstall succeeds' ((Invoke-Installer @('-VivaldiPath', "$app\", '-Uninstall')) -eq 0)
+        Check 'mod and task removed' (((Count-Marker $wh) -eq 0) -and -not (Test-Task))
+
+        Invoke-Installer @('-VivaldiPath', $app, '-RegisterAutoPatch') | Out-Null
+        Check '-UnregisterAutoPatch succeeds' ((Invoke-Installer @('-VivaldiPath', $app, '-UnregisterAutoPatch')) -eq 0)
+        Check 'only the task is removed, the mod stays' (((Count-Marker $wh) -eq 2) -and -not (Test-Task))
+        Invoke-Installer @('-VivaldiPath', $oneApp, '-UnregisterAutoPatch') | Out-Null
+        Check '-UnregisterAutoPatch installs nothing' ((Count-Marker $oneHtml) -eq 0)
+
+        # A task registered without -VivaldiPath covers the usual places, e.g. %LOCALAPPDATA%\Vivaldi.
+        $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c rem -Quiet'
+        Register-ScheduledTask -TaskName $task -Action $action | Out-Null
+        Invoke-Installer @('-VivaldiPath', $oneApp, '-Uninstall') | Out-Null
+        Check 'uninstall elsewhere keeps the usual task' (Test-Task)
+        $env:LOCALAPPDATA = $Work
+        Invoke-Installer @('-VivaldiPath', $app, '-Uninstall') | Out-Null
+        Check 'uninstall in a usual place removes it' (-not (Test-Task))
+    }
+
     Write-Host "Errors"
     Check 'missing Vivaldi fails' ((Invoke-Installer @('-VivaldiPath', (Join-Path $Work 'nothing'))) -ne 0)
 }
 finally {
+    $env:LOCALAPPDATA = $realLocalAppData
+    if ($cleanTask -and (Test-Task)) { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
