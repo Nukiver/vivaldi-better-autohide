@@ -2,6 +2,17 @@
 
 Versions before 0.8.7.2 were development builds and were not released separately.
 
+## Unreleased
+
+- Fix (installer): uninstalling now also removes the auto-patch (the scheduled task, package
+  manager hook or LaunchAgent). Before, `--uninstall` / `-Uninstall` left it in place, and it
+  brought the mod back later. `uninstall.cmd` was not affected.
+- Fix (installer): `--unregister-autopatch` / `-UnregisterAutoPatch` alone only removes the
+  auto-patch. Before, it installed the mod again as well.
+- Uninstalling with `--path` / `-VivaldiPath` keeps an auto-patch that belongs to another Vivaldi.
+- Fix (Linux/macOS installer): `--path` with a relative folder now also works together with
+  `--register-autopatch`.
+
 ## 0.8.13 – 2026-12-26
 
 - Fix: the web page moved for a brief moment when a panel was opened or closed (and whenever

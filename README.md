@@ -59,7 +59,8 @@ Flatpak and Snap aren't supported.
 4. *Settings → Appearance → UI Auto-hide*: **turn Vivaldi's own auto-hide off**.
    The Better Auto-Hide settings are right below it, or right-click any screen edge.
 
-**Uninstall:** `install\uninstall.cmd` (Windows) or `bash install/install.sh --uninstall`.
+**Uninstall:** `install\uninstall.cmd` (Windows) or `bash install/install.sh --uninstall`
+(Linux: with `sudo`). This also stops the mod from coming back after Vivaldi updates.
 More options are in the [details](docs/DETAILS.md#all-installer-options).
 
 ## Tips and troubleshooting
@@ -96,7 +97,7 @@ More options are in the [details](docs/DETAILS.md#all-installer-options).
 
 Damit Updates die Mod nicht entfernen, einmalig `-RegisterAutoPatch` bzw.
 `--register-autopatch` anhängen (siehe Tabelle oben). Entfernen:
-`install\uninstall.cmd` bzw. `bash install/install.sh --uninstall`.
+`install\uninstall.cmd` bzw. `bash install/install.sh --uninstall` (Linux: mit `sudo`).
 
 ## Development and license
 

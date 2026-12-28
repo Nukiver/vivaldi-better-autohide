@@ -9,16 +9,18 @@ Everything that didn't fit on the [main page](../README.md): all installer optio
 | `-NoSettingsPage` | `--no-settings-page` | no section in Vivaldi's settings page (open the settings by right-clicking any screen edge) |
 | `-VivaldiPath <dir>` | `--path <dir>` | unusual install location |
 | `-RegisterAutoPatch` | `--register-autopatch` | re-apply automatically after Vivaldi updates |
-| `-UnregisterAutoPatch` | `--unregister-autopatch` | remove that again |
-| `-Uninstall` (`uninstall.cmd`) | `--uninstall` | remove the mod |
+| `-UnregisterAutoPatch` | `--unregister-autopatch` | only remove that again; the mod itself stays installed |
+| `-Uninstall` (`uninstall.cmd`) | `--uninstall` | remove the mod, and the automatic re-applying with it |
 
 Your settings live in your Vivaldi profile and survive updates and reinstalls.
+
+Uninstalling with `-VivaldiPath` / `--path` only touches that Vivaldi. If the automatic re-applying was set up for another one, it is kept.
 
 ### Platform notes
 
 - **Windows:** if Vivaldi is installed for all users (`C:\Program Files`), run the installer as administrator. `-RegisterAutoPatch` re-applies the mod at logon and every 2 hours (no admin needed).
 - **Linux:** `--register-autopatch` adds a package-manager hook: **apt** (`/etc/apt/apt.conf.d/99vivaldi-smart-autohide`), **pacman** (`/etc/pacman.d/hooks/vivaldi-smart-autohide.hook`) or **dnf** (needs the `post-transaction-actions` plugin; without it, run the installer again after updates). Flatpak and Snap installs are read-only and can't be patched.
-- **macOS:** modifying the app bundle breaks Apple's code seal. Vivaldi still starts normally, but if its built-in updater complains, run `bash install/install.sh --uninstall`, update Vivaldi, then install again. For the LaunchAgent (`--register-autopatch`) you may also have to allow `/bin/bash` under *App Management*.
+- **macOS:** modifying the app bundle breaks Apple's code seal. Vivaldi still starts normally, but if its built-in updater complains, run `bash install/install.sh --uninstall`, update Vivaldi, then install again (uninstalling also removes the LaunchAgent, so add `--register-autopatch` if you use it). For the LaunchAgent (`--register-autopatch`) you may also have to allow `/bin/bash` under *App Management*.
 
 ## Recommended values
 
